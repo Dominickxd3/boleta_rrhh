@@ -305,6 +305,8 @@ export default function BoletasPage() {
   }, [cargarCorreoEstado]);
 
   const [periodos, setPeriodos] = useState<Periodo[]>([]);
+  // Hasta que llega el catálogo del ERP no se conocen las fechas reales del periodo.
+  const [periodosListos, setPeriodosListos] = useState(false);
 
   // Periodo (año-mes-tipo) al que corresponde lo que hay en porArea.
   const [claveCargada, setClaveCargada] = useState("");
@@ -366,7 +368,8 @@ export default function BoletasPage() {
   useEffect(() => {
     apiFetch<Periodo[]>("/nomina/periodos")
       .then(setPeriodos)
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => setPeriodosListos(true));
     const alVolver = () => {
       if (document.visibilityState === "visible") void cargarPeriodos();
     };
@@ -468,17 +471,21 @@ export default function BoletasPage() {
   // Regla de negocio: ¿El período seleccionado está cerrado o en curso?
   const fechaHoy = new Date();
   const hoy8 = `${fechaHoy.getFullYear()}${String(fechaHoy.getMonth() + 1).padStart(2, '0')}${String(fechaHoy.getDate()).padStart(2, '0')}`;
+  // Si el ERP no trae el periodo de gratificación, se usa su cierre habitual:
+  // el 15 de julio (Fiestas Patrias) o el 15 de diciembre (Navidad).
+  const finGratificacion = periodoDelMes?.rem_fecfin || `${anio}${mes}15`;
+  const iniGratificacion = periodoDelMes?.rem_fecini || `${anio}${mes}01`;
   const esCerrado = useMemo(() => {
-    if (esGratificacion && periodoDelMes?.rem_fecfin) return periodoDelMes.rem_fecfin < hoy8;
+    if (esGratificacion) return finGratificacion < hoy8;
     if (porArea.periodoInfo) return porArea.periodoInfo.esCerrado;
     return esPeriodoCerrado(anio, mes);
-  }, [porArea.periodoInfo, anio, mes, esGratificacion, periodoDelMes, hoy8]);
+  }, [porArea.periodoInfo, anio, mes, esGratificacion, finGratificacion, hoy8]);
 
   const esEnCurso = useMemo(() => {
-    if (esGratificacion && periodoDelMes?.rem_fecfin) return periodoDelMes.rem_fecini <= hoy8 && periodoDelMes.rem_fecfin >= hoy8;
+    if (esGratificacion) return iniGratificacion <= hoy8 && finGratificacion >= hoy8;
     if (porArea.periodoInfo) return porArea.periodoInfo.esEnCurso;
     return esPeriodoEnCurso(anio, mes);
-  }, [porArea.periodoInfo, anio, mes, esGratificacion, periodoDelMes, hoy8]);
+  }, [porArea.periodoInfo, anio, mes, esGratificacion, iniGratificacion, finGratificacion, hoy8]);
 
   const envioMasivoBloqueado = !esCerrado;
 
@@ -552,6 +559,10 @@ export default function BoletasPage() {
   // Si el periodo existe en el ERP pero aún no tiene boletas, se importa solo
   // (una vez por periodo mientras la página esté abierta).
   const claveActual = `${anio}-${mes}-${tipo}`;
+  // Los avisos de estado se muestran solo con datos reales (periodos del ERP y
+  // boletas del periodo elegido); antes se veía "en curso" por un instante.
+  const datosListos = claveCargada === claveActual;
+  const estadoListo = periodosListos && datosListos;
   useEffect(() => {
     if (claveCargada !== claveActual || porArea.total > 0 || !periodoDelMes || generando) return;
     // Solo periodos recientes (en curso o cerrados hace menos de 60 días): abrir
@@ -864,7 +875,7 @@ export default function BoletasPage() {
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-2xl font-bold">{esGratificacion ? 'Gratificación' : 'Boletas'}</h1>
-            {esEnCurso ? (
+            {!estadoListo ? null : esEnCurso ? (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 border border-amber-300 px-3 py-0.5 text-xs font-semibold text-amber-800">
                 <Lock className="h-3.5 w-3.5 text-amber-700" />
                 Período en curso – envío masivo bloqueado
@@ -902,8 +913,10 @@ export default function BoletasPage() {
             {(esGratificacion ? [7, 12] : Array.from({ length: 12 }, (_, i) => i + 1)).map((m) => {
               const val = String(m).padStart(2, "0");
               const grat = esGratificacion ? periodos.find((p) => p.tipo === tipo && p.rem_anomes === `${anio}${val}`) : undefined;
-              const mCerrado = grat ? grat.rem_fecfin < hoy8 : esPeriodoCerrado(anio, val);
-              const mEnCurso = grat ? grat.rem_fecini <= hoy8 && grat.rem_fecfin >= hoy8 : esPeriodoEnCurso(anio, val);
+              const fin = grat?.rem_fecfin || `${anio}${val}15`;
+              const ini = grat?.rem_fecini || `${anio}${val}01`;
+              const mCerrado = esGratificacion ? fin < hoy8 : esPeriodoCerrado(anio, val);
+              const mEnCurso = esGratificacion ? ini <= hoy8 && fin >= hoy8 : esPeriodoEnCurso(anio, val);
               const nombre = esGratificacion ? nombreSemestre(m) : nombreMes(m);
               const etiqueta = esGratificacion && !grat && periodos.length > 0
                 ? `${nombre} (Sin gratificación)`
@@ -960,7 +973,7 @@ export default function BoletasPage() {
       )}
 
       {/* ====== Banner Informativo Período en Curso ====== */}
-      {envioMasivoBloqueado && (
+      {estadoListo && envioMasivoBloqueado && (
         <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-900 shadow-sm flex items-start gap-3">
           <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
           <div className="text-sm">
@@ -983,7 +996,7 @@ export default function BoletasPage() {
             <FileText className="h-4 w-4 text-gray-500" />
             {esGratificacion ? "Total de gratificaciones" : "Total de boletas"}
           </p>
-          <p className="mt-3 text-3xl font-bold text-gray-900">{kpis.total}</p>
+          <p className="mt-3 text-3xl font-bold text-gray-900">{datosListos ? kpis.total : "—"}</p>
           <p className="mt-2 text-sm text-gray-500">Documentos registrados</p>
         </div>
 
@@ -993,8 +1006,8 @@ export default function BoletasPage() {
             {esGratificacion ? "Gratificaciones firmadas" : "Boletas firmadas"}
           </p>
           <p className="mt-3 text-3xl font-bold text-gray-900">
-            {kpis.firmadas}
-            <span className="ml-1.5 text-base font-semibold text-gray-400">/ {kpis.total}</span>
+            {datosListos ? kpis.firmadas : "—"}
+            {datosListos && <span className="ml-1.5 text-base font-semibold text-gray-400">/ {kpis.total}</span>}
           </p>
           <div
             className="mt-3 h-2 overflow-hidden rounded-full bg-gray-100"
@@ -1009,7 +1022,7 @@ export default function BoletasPage() {
               style={{ width: `${porcentajeFirmadas}%` }}
             />
           </div>
-          <p className="mt-2 text-sm text-gray-500">{porcentajeFirmadas.toFixed(1)}% completado</p>
+          <p className="mt-2 text-sm text-gray-500">{datosListos ? `${porcentajeFirmadas.toFixed(1)}% completado` : "Cargando…"}</p>
         </div>
 
         <div
@@ -1256,7 +1269,7 @@ export default function BoletasPage() {
         ))}
         {visibles.length === 0 && (
           <p className="rounded-xl bg-white px-4 py-8 text-center text-sm text-gray-400">
-            No hay boletas que coincidan con los filtros
+            {datosListos ? "No hay boletas que coincidan con los filtros" : "Cargando…"}
           </p>
         )}
         {visibles.length > 0 && (
@@ -1421,13 +1434,15 @@ export default function BoletasPage() {
                 <tr>
                   <td colSpan={6} className="px-4 py-10 text-center">
                     <p className="text-gray-400">
-                      {importando && porArea.total === 0
+                      {!datosListos ? (
+                        <span className="inline-flex items-center gap-2"><RefreshCw className="h-4 w-4 animate-spin" /> Cargando…</span>
+                      ) : importando && porArea.total === 0
                         ? "Importando desde el ERP… aparecerán aquí en unos segundos."
                         : porArea.total === 0
                         ? `No hay ${esGratificacion ? "gratificaciones" : "boletas"} para ${esGratificacion ? nombreSemestre(Number(mes)) : nombreMes(Number(mes))} ${anio}${periodoDelMes ? "." : " en el ERP."}`
                         : "No hay boletas que coincidan con los filtros"}
                     </p>
-                    {porArea.total === 0 && !importando && periodoDelMes && (
+                    {datosListos && porArea.total === 0 && !importando && periodoDelMes && (
                       <button
                         onClick={() => void generar()}
                         disabled={generando}
