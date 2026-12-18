@@ -14,6 +14,7 @@ import { EventsModule } from './events/events.module';
 import { SettingsModule } from './settings/settings.module';
 import { AuditoriaModule } from './auditoria/auditoria.module';
 import { Auditoria } from './auditoria/auditoria.entity';
+import { FirmaEvento } from './auditoria/firma-evento.entity';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 
@@ -29,9 +30,9 @@ import { AppService } from './app.service';
         username: config.get<string>('DB_USER', 'sa'),
         password: config.get<string>('DB_PASSWORD', ''),
         database: config.get<string>('DB_NAME', 'BoletaRRHH'),
-        entities: [User, Worker, Boleta, Auditoria],
+        entities: [User, Worker, Boleta, Auditoria, FirmaEvento],
         // En producción deshabilítalo (DB_SYNCHRONIZE=false) una vez el esquema esté creado.
-        synchronize: config.get<string>('DB_SYNCHRONIZE', 'true') === 'true',
+        synchronize: process.env.LOCAL_READ_ONLY !== 'true' && config.get<string>('DB_SYNCHRONIZE', 'true') === 'true',
         options: {
           encrypt: false,
           trustServerCertificate: true,

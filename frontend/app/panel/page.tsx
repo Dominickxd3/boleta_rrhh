@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { avisarPanelListo } from "@/components/PantallaCarga";
 import {
   BadgeCheck,
   CheckCheck,
@@ -56,7 +57,7 @@ export default function Dashboard() {
 
   const aniosDisponibles = useMemo(() => {
     const lista: number[] = [];
-    for (let y = anioActual - 3; y <= anioActual + 1; y++) lista.push(y);
+    for (let y = anioActual - 3; y <= anioActual; y++) lista.push(y);
     return lista;
   }, [anioActual]);
 
@@ -104,7 +105,7 @@ export default function Dashboard() {
     try {
       const [res, areas] = await Promise.all([
         apiFetch<Resumen>(`/boletas/resumen?${params}`),
-        apiFetch<PorAreaResultado>(`/boletas/por-area?${params}`),
+        apiFetch<PorAreaResultado>(`/boletas/por-area?${params}&soloConteos=1`),
       ]);
       setResumen(res);
       setPorArea(areas);
@@ -112,6 +113,7 @@ export default function Dashboard() {
       setError((e as Error).message);
     } finally {
       setCargando(false);
+      avisarPanelListo();
     }
     try {
       setActividad(

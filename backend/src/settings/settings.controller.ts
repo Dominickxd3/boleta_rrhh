@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   NotFoundException,
   Post,
@@ -23,11 +24,21 @@ function actorDe(req: Request) {
   };
 }
 
+function exigirAdmin(req: Request) {
+  if ((req.user as { rol?: string } | undefined)?.rol !== 'admin') {
+    throw new ForbiddenException(
+      'Solo un administrador puede cambiar la firma del representante',
+    );
+  }
+}
+
 @ApiTags('settings')
 @Controller('settings')
 export class SettingsController {
   constructor(private readonly service: SettingsService) {}
 
+  // Panel: exige sesión. El trabajador la ve con su enlace en /firma/.../representante.
+  @UseGuards(JwtAuthGuard)
   @Get('representante-firma')
   async getRepresentante(@Res() res: Response) {
     const buffer = await this.service.leer();
@@ -42,6 +53,7 @@ export class SettingsController {
   @UseGuards(JwtAuthGuard)
   @Post('representante-firma')
   guardar(@Req() req: Request, @Body() body: { imagen?: string }) {
+    exigirAdmin(req);
     if (!body?.imagen) {
       throw new NotFoundException('Falta la imagen');
     }
@@ -51,6 +63,7 @@ export class SettingsController {
   @UseGuards(JwtAuthGuard)
   @Delete('representante-firma')
   eliminar(@Req() req: Request) {
+    exigirAdmin(req);
     return this.service.eliminar(actorDe(req));
   }
 }

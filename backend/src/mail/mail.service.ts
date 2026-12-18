@@ -3,20 +3,53 @@ import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import * as nodemailer from 'nodemailer';
+import type { TipoDocumento } from '../boletas/tipo-documento';
 import type { Transporter } from 'nodemailer';
+import { CID_LOGO, cidIcono, htmlDocumentoDisponible, htmlDocumentoFirmado, iconosUsados } from './plantilla-correo';
+import { LOGO_CORREO_PNG_BASE64 } from './logo-correo';
+import { ICONOS_CORREO } from './iconos-correo';
+
+/** Logo incrustado en el correo (cid:logo-gp): se ve sin descargar imágenes externas. */
+const ADJUNTO_LOGO = {
+  filename: 'logo-grupo-pecuario.png',
+  content: Buffer.from(LOGO_CORREO_PNG_BASE64, 'base64'),
+  contentType: 'image/png',
+  cid: CID_LOGO,
+  contentDisposition: 'inline' as const,
+};
+
+/** Logo + íconos que aparecen en el HTML, como imágenes en línea. */
+function imagenesEnLinea(html: string) {
+  return [
+    ADJUNTO_LOGO,
+    ...iconosUsados(html).map((nombre) => ({
+      filename: `${nombre}.png`,
+      content: Buffer.from(ICONOS_CORREO[nombre], 'base64'),
+      contentType: 'image/png',
+      cid: cidIcono(nombre),
+      contentDisposition: 'inline' as const,
+    })),
+  ];
+}
 
 export interface CorreoBoletaArgs {
   destinatario: string;
   nombreTrabajador: string;
   periodo: string;
+  tipo?: TipoDocumento;
   urlFirma: string;
+  /** Nombres de pila (sin apellidos), para el saludo. */
+  nombres?: string | null;
 }
 
 export interface CorreoBoletaFirmadaArgs {
   destinatario: string;
   nombreTrabajador: string;
   periodo: string;
+  tipo?: TipoDocumento;
   pdfBuffer: Uint8Array;
+  /** Nombres de pila (sin apellidos), para el saludo. */
+  nombres?: string | null;
 }
 
 export type EstadoCorreo =
@@ -56,7 +89,7 @@ export class MailService implements OnModuleInit {
     const port = parseInt(this.config.get<string>('SMTP_PORT', '587'), 10);
     const user = this.config.get<string>('SMTP_USER');
     const pass = this.config.get<string>('SMTP_PASS');
-    if (host && user) {
+    if (host && user && process.env.LOCAL_READ_ONLY !== 'true') {
       this.transporter = nodemailer.createTransport({
         host,
         port,
@@ -73,7 +106,7 @@ export class MailService implements OnModuleInit {
   }
 
   async onModuleInit() {
-    await this.asegurarTablaMailEnvios();
+    if (process.env.LOCAL_READ_ONLY !== 'true') await this.asegurarTablaMailEnvios();
     await this.sincronizarDesdeBd();
   }
 
@@ -118,6 +151,7 @@ export class MailService implements OnModuleInit {
           SELECT COUNT(*) as c
           FROM dbo.mail_envios
           WHERE fecha >= CAST(CAST(GETDATE() AS DATE) AS DATETIME2)
+            AND estado <> 'fallido'
         `);
         enviosRegistrados = Number(resMail?.[0]?.c || 0);
       } catch {
@@ -152,8 +186,10 @@ export class MailService implements OnModuleInit {
   }
 
   // ===== Contador diario (límite de Gmail 500/día, tope configurable) =====
+  // Día local del servidor (igual que GETDATE() en SQL), no UTC.
   private hoy(): string {
-    return new Date().toISOString().slice(0, 10);
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
 
   private resetSiCambioDia(): void {
@@ -191,17 +227,39 @@ export class MailService implements OnModuleInit {
     };
   }
 
-  private async registrarIntento(tipo: string, destinatario?: string): Promise<void> {
+  private async registrarIntento(tipo: string, destinatario?: string): Promise<number | undefined> {
     this.resetSiCambioDia();
     this.usadosHoy++;
     if (this.dataSource?.isInitialized) {
       try {
-        await this.dataSource.query(
-          `INSERT INTO dbo.mail_envios (fecha, tipo, destinatario, estado) VALUES (GETDATE(), @0, @1, 'enviado')`,
+        const filas = await this.dataSource.query(
+          `INSERT INTO dbo.mail_envios (fecha, tipo, destinatario, estado) OUTPUT INSERTED.id VALUES (GETDATE(), @0, @1, 'pendiente')`,
           [tipo, (destinatario || '').slice(0, 200)],
         );
-      } catch {
-        /* noop */
+        return filas[0]?.id;
+      } catch (err) {
+        this.logger.warn(`No se pudo registrar el intento de correo: ${(err as Error).message}`);
+      }
+    }
+  }
+
+  private async enviarRegistrado(tipo: string, destinatario: string, enviar: () => Promise<void>): Promise<void> {
+    const id = await this.registrarIntento(tipo, destinatario);
+    let estado = 'fallido';
+    try {
+      await this.conReintentos(enviar);
+      estado = 'enviado';
+    } catch (err) {
+      // Un correo que no salió no consume cupo del proveedor.
+      this.usadosHoy = Math.max(0, this.usadosHoy - 1);
+      throw err;
+    } finally {
+      if (id != null && this.dataSource?.isInitialized) {
+        try {
+          await this.dataSource.query('UPDATE dbo.mail_envios SET estado=@0 WHERE id=@1', [estado, id]);
+        } catch (err) {
+          this.logger.warn(`No se pudo actualizar el resultado del correo: ${(err as Error).message}`);
+        }
       }
     }
   }
@@ -292,10 +350,11 @@ export class MailService implements OnModuleInit {
     const mesNum = Number(periodo.slice(4, 6));
     const meses = [
       'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
-      'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre',
+      'Julio', 'Agosto', 'Setiembre', 'Octubre', 'Noviembre', 'Diciembre',
     ];
     return `${meses[mesNum - 1] ?? ''} ${anio}`.trim();
   }
+
 
   async enviarBoleta(args: CorreoBoletaArgs): Promise<boolean> {
     if (!this.transporter) {
@@ -305,29 +364,25 @@ export class MailService implements OnModuleInit {
       );
     }
     const mesLabel = this.mesLabel(args.periodo);
-    const html = `
-      <div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:auto;border:1px solid #e5e7eb;border-radius:12px;overflow:hidden">
-        <div style="background:#1e3a8a;color:#fff;padding:20px 24px">
-          <h2 style="margin:0">Boleta de Pago — ${mesLabel}</h2>
-        </div>
-        <div style="padding:24px">
-          <p>Hola ${args.nombreTrabajador},</p>
-          <p>Te informamos que ya se encuentra disponible tu boleta de pago correspondiente al periodo de ${mesLabel}.</p>
-          <p>Agradecemos tu gestión ingresando al siguiente botón para su revisión y firma digital:</p>
-          <p style="text-align:center;margin:28px 0">
-            <a href="${args.urlFirma}" style="background:#2563eb;color:#fff;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:bold;display:inline-block">Firmar mi boleta</a>
-          </p>
-          <p style="font-size:13px;color:#6b7280">Aviso de seguridad: Este enlace es personal e intransferible. Expira automáticamente en 72 horas por protección de tus datos.</p>
-        </div>
-      </div>`;
+    const documento = args.tipo === 'GRATIFICACION' ? 'Boleta de Gratificación' : 'Boleta de Pago';
+    const horas = Number(this.config.get<string>('VALIDEZ_LINK_HORAS', '72')) || 72;
+    const html = htmlDocumentoDisponible({
+      documento: args.tipo === 'GRATIFICACION' ? 'Boleta de gratificación' : 'Boleta de pago',
+      periodo: mesLabel,
+      anio: args.periodo.slice(0, 4),
+      nombres: args.nombres,
+      url: args.urlFirma,
+      horas,
+      esGratificacion: args.tipo === 'GRATIFICACION',
+    });
 
-    await this.registrarIntento('boleta', args.destinatario);
-    await this.conReintentos(async () => {
+    await this.enviarRegistrado('boleta', args.destinatario, async () => {
       await this.transporter!.sendMail({
         from: this.desde(),
         to: args.destinatario,
-        subject: `Boleta de Pago — ${mesLabel}`,
+        subject: `${documento} — ${mesLabel}`,
         html,
+        attachments: imagenesEnLinea(html),
       });
     });
     return true;
@@ -341,39 +396,24 @@ export class MailService implements OnModuleInit {
       );
     }
     const mesLabel = this.mesLabel(args.periodo);
-    const nombreArchivo = `Boleta_${mesLabel.replace(' ', '_')}_${args.nombreTrabajador
+    const nombreArchivo = `${args.tipo === 'GRATIFICACION' ? 'Gratificacion' : 'Boleta'}_${mesLabel.replace(' ', '_')}_${args.nombreTrabajador
       .replace(/[^a-zA-Z0-9]+/g, '_')
       .replace(/^_+|_+$/g, '')}.pdf`;
-    const html = `
-      <div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:auto;border:1px solid #e5e7eb;border-radius:12px;overflow:hidden">
-        <div style="background:#1e3a8a;color:#fff;padding:20px 24px">
-          <h2 style="margin:0;font-size:18px">Grupo Pecuario</h2>
-          <p style="margin:2px 0 0;font-size:13px;color:#dbeafe">Recursos Humanos</p>
-        </div>
-        <div style="padding:24px">
-          <h3 style="margin:0 0 16px;color:#111827">REGISTRO DE CONFORMIDAD Y FIRMA</h3>
-          <div style="border:1px solid #e5e7eb;border-radius:8px;padding:12px 16px">
-            <p style="margin:6px 0"><b>Documento:</b> Boleta de Pago de Haberes (Periodo: ${mesLabel})</p>
-            <p style="margin:6px 0"><b>Estatus:</b> Firmado digitalmente conforme a normativa interna</p>
-            <p style="margin:6px 0"><b>Archivo adjunto:</b> ${nombreArchivo}</p>
-          </div>
-          <p style="font-weight:bold;margin:16px 0 4px">Instrucciones de acceso:</p>
-          <p style="font-size:13px;color:#4b5563;margin:0">
-            Por motivos de confidencialidad y seguridad de la información, el
-            archivo adjunto se encuentra protegido. Para abrirlo e ingresar al
-            documento, utilice su número de DNI como clave de acceso.
-          </p>
-        </div>
-      </div>`;
+    const html = htmlDocumentoFirmado({
+      documento: args.tipo === 'GRATIFICACION' ? 'Boleta de gratificación' : 'Boleta de pago',
+      periodo: mesLabel,
+      anio: args.periodo.slice(0, 4),
+      nombres: args.nombres,
+    });
 
-    await this.registrarIntento('boleta_firmada', args.destinatario);
-    await this.conReintentos(async () => {
+    await this.enviarRegistrado('boleta_firmada', args.destinatario, async () => {
       await this.transporter!.sendMail({
         from: this.desde(),
         to: args.destinatario,
-        subject: `Confirmación de firma — Boleta de Pago ${mesLabel}`,
+        subject: `${args.tipo === 'GRATIFICACION' ? 'Gratificación' : 'Boleta'} firmada correctamente — ${mesLabel}`,
         html,
         attachments: [
+          ...imagenesEnLinea(html),
           {
             filename: nombreArchivo,
             content: Buffer.from(args.pdfBuffer),

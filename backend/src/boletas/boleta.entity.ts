@@ -10,6 +10,9 @@ import { Worker } from '../workers/worker.entity';
 
 @Entity('boletas')
 export class Boleta {
+  // Estado temporal de la vista local; no forma parte del esquema SQL.
+  firmaPrueba?: boolean;
+
   @PrimaryGeneratedColumn()
   id: number;
 
@@ -37,6 +40,12 @@ export class Boleta {
 
   @Column({ type: 'datetime2', nullable: true, name: 'fecha_firmado' })
   fechaFirmado: Date | null;
+
+  @Column({ type: 'datetime2', nullable: true, name: 'terminos_aceptados_en' })
+  terminosAceptadosEn: Date | null;
+
+  @Column({ type: 'varchar', length: 40, nullable: true, name: 'terminos_version' })
+  terminosVersion: string | null;
 
   @Column({ type: 'nvarchar', length: 500, nullable: true, name: 'ruta_pdf' })
   rutaPdf: string | null;
@@ -67,6 +76,12 @@ export class Boleta {
 
   @Column({ type: 'datetime2', nullable: true, name: 'fecha_email' })
   fechaEmail: Date | null;
+
+  @Column({ type: 'varchar', length: 20, nullable: true, name: 'correo_firmado_estado' })
+  correoFirmadoEstado: string | null;
+
+  @Column({ type: 'datetime2', nullable: true, name: 'correo_firmado_intento' })
+  correoFirmadoIntento: Date | null;
 
   @Column({ type: 'datetime2', nullable: true, name: 'firma_expira' })
   firmaExpira: Date | null;

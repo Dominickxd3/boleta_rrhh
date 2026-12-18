@@ -132,3 +132,146 @@ body {
     @apply font-sans;
   }
 }
+/* ===== Animaciones del panel =====
+   .anim-pagina envuelve el contenido de cada página (se vuelve a montar al
+   cambiar de ruta): las secciones, las tarjetas de las grillas y las primeras
+   filas de las tablas entran en cascada. */
+@keyframes aparecer {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes aparecer-suave {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.anim-pagina > * > *,
+.anim-pagina > * > .grid > * {
+  animation: aparecer 0.45s cubic-bezier(0.22, 0.75, 0.3, 1) backwards;
+}
+.anim-pagina > * > *:nth-child(2) { animation-delay: 50ms; }
+.anim-pagina > * > *:nth-child(3) { animation-delay: 100ms; }
+.anim-pagina > * > *:nth-child(4) { animation-delay: 150ms; }
+.anim-pagina > * > *:nth-child(n + 5) { animation-delay: 200ms; }
+.anim-pagina > * > .grid > *:nth-child(2) { animation-delay: 90ms; }
+.anim-pagina > * > .grid > *:nth-child(3) { animation-delay: 140ms; }
+.anim-pagina > * > .grid > *:nth-child(n + 4) { animation-delay: 190ms; }
+
+.anim-pagina tbody tr {
+  animation: aparecer-suave 0.35s ease-out backwards;
+}
+.anim-pagina tbody tr:nth-child(2) { animation-delay: 25ms; }
+.anim-pagina tbody tr:nth-child(3) { animation-delay: 50ms; }
+.anim-pagina tbody tr:nth-child(4) { animation-delay: 75ms; }
+.anim-pagina tbody tr:nth-child(5) { animation-delay: 100ms; }
+.anim-pagina tbody tr:nth-child(6) { animation-delay: 125ms; }
+.anim-pagina tbody tr:nth-child(7) { animation-delay: 150ms; }
+.anim-pagina tbody tr:nth-child(8) { animation-delay: 175ms; }
+.anim-pagina tbody tr:nth-child(n + 9) { animation-delay: 200ms; }
+
+/* Tarjetas: se elevan un poco al pasar el mouse. */
+.anim-pagina .rounded-xl.border,
+.anim-pagina .rounded-2xl.border {
+  transition: box-shadow 0.2s ease, transform 0.2s ease;
+}
+.anim-pagina > * > .grid > .rounded-xl.border:hover,
+.anim-pagina > * > .grid > .rounded-2xl.border:hover {
+  box-shadow: 0 6px 20px -8px rgb(15 23 42 / 0.18);
+  transform: translateY(-2px);
+}
+
+/* Botones: respuesta táctil al hacer clic. */
+button:not(:disabled) {
+  transition-property: color, background-color, border-color, box-shadow, transform, opacity;
+}
+button:not(:disabled):active {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-pagina *,
+  .anim-pagina > * > *,
+  .anim-pagina tbody tr {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
+}
+
+/* Aviso discreto (resultado del ERP): entra deslizándose desde arriba. */
+.aviso-suave { animation: aviso-entrar 0.25s cubic-bezier(0.22, 0.75, 0.3, 1); }
+@keyframes aviso-entrar { from { opacity: 0; transform: translateY(-6px); } }
+@media (prefers-reduced-motion: reduce) { .aviso-suave { animation: none; } }
+
+/* ===== Login ===== */
+.login-fondo {
+  background: #ffffff;
+}
+.login-mancha {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(60px);
+  opacity: 0.55;
+  pointer-events: none;
+}
+.login-mancha-1 { width: 420px; height: 420px; background: #c7d2fe; top: -120px; right: -80px; animation: login-deriva 14s ease-in-out infinite alternate; }
+.login-mancha-2 { width: 360px; height: 360px; background: #fecaca; bottom: -120px; left: -80px; animation: login-deriva 18s ease-in-out infinite alternate-reverse; }
+@keyframes login-deriva { to { transform: translate(40px, 30px) scale(1.08); } }
+
+.login-tarjeta { animation: aparecer 0.6s cubic-bezier(0.22, 0.75, 0.3, 1) backwards; }
+
+.login-flota { transform-box: fill-box; transform-origin: center; animation: login-flotar 3.6s ease-in-out infinite; }
+.login-flota-2 { animation-delay: -1.2s; }
+.login-flota-3 { animation-delay: -2.4s; }
+@keyframes login-flotar { 50% { transform: translateY(-10px); } }
+
+.login-chispas circle { animation: login-parpadeo 2.4s ease-in-out infinite; }
+.login-chispas circle:nth-child(2) { animation-delay: -0.6s; }
+.login-chispas circle:nth-child(3) { animation-delay: -1.2s; }
+.login-chispas circle:nth-child(4) { animation-delay: -1.8s; }
+@keyframes login-parpadeo { 50% { opacity: 0.2; } }
+
+.login-firma { stroke-dasharray: 140; stroke-dashoffset: 140; animation: login-firmar 4.5s ease-in-out infinite; }
+@keyframes login-firmar {
+  0%, 15% { stroke-dashoffset: 140; }
+  55%, 85% { stroke-dashoffset: 0; }
+  100% { stroke-dashoffset: 0; opacity: 0; }
+}
+
+.login-hoja { transform-box: fill-box; transform-origin: center; animation: login-volar 6s ease-in-out infinite; }
+@keyframes login-volar {
+  0%, 10% { transform: translate(0, 0) rotate(0deg); opacity: 0; }
+  20% { opacity: 1; }
+  60% { transform: translate(20px, -48px) rotate(-8deg); opacity: 1; }
+  75%, 100% { transform: translate(32px, -60px) rotate(-12deg) scale(0.5); opacity: 0; }
+}
+
+.login-brazo { transform-box: fill-box; transform-origin: 0% 0%; animation: login-teclear 0.9s ease-in-out infinite; }
+@keyframes login-teclear { 50% { transform: rotate(1.5deg); } }
+
+.login-cabeza { transform-box: fill-box; transform-origin: 50% 100%; animation: login-asentir 5s ease-in-out infinite; }
+@keyframes login-asentir { 40%, 60% { transform: rotate(3deg); } }
+
+.login-vapor path { animation: login-vapor 2.5s ease-in-out infinite; }
+.login-vapor path:nth-child(2) { animation-delay: -1.2s; }
+@keyframes login-vapor { 0% { opacity: 0; transform: translateY(4px); } 50% { opacity: 1; } 100% { opacity: 0; transform: translateY(-6px); } }
+
+.login-planta { transform-box: fill-box; transform-origin: 50% 100%; animation: login-mecer 6s ease-in-out infinite; }
+@keyframes login-mecer { 50% { transform: rotate(-3deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .login-fondo *, .login-fondo { animation: none !important; }
+  .login-firma { stroke-dashoffset: 0; }
+}
+
+/* ===== Pantalla de carga ===== */
+.carga-logo { animation: carga-pulso 1.6s ease-in-out infinite; }
+@keyframes carga-pulso { 50% { transform: scale(1.06); } }
+.carga-barra { animation: carga-avance 1.3s ease-in-out infinite; }
+@keyframes carga-avance {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(260%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .carga-logo, .carga-barra { animation: none; }
+}

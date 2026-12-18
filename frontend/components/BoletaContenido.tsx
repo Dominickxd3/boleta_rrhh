@@ -2,7 +2,7 @@
 
 import type { ReactNode } from "react";
 import { Detalle } from "@/lib/types";
-import { money } from "@/lib/format";
+import { mesEnTexto, money } from "@/lib/format";
 
 function Bloque({
   titulo,
@@ -125,9 +125,9 @@ function DetalleContenido({
           </p>
         </div>
         <h2 className="mt-2 text-center text-base font-bold text-neutral-900">
-          BOLETA DE PAGO
+          {detalle.tipoDocumento === 'GRATIFICACION' ? 'BOLETA DE GRATIFICACIÓN' : 'BOLETA DE PAGO'}
         </h2>
-        <p className="text-center text-xs text-neutral-500">Periodo {periodo}</p>
+        {!detalle.semestreGratificacion && <p className="text-center text-xs text-neutral-500">Periodo {periodo}</p>}
       </div>
 
       {/* IDENTIDAD */}
@@ -172,7 +172,11 @@ function DetalleContenido({
 
       {/* PERIODO / PLANILLA */}
       <Bloque titulo="Planilla">
-        <Campo etiqueta="Periodo de planilla" valor={detalle.periodoPlanilla || "-"} />
+        {detalle.semestreGratificacion ? (
+          <Campo etiqueta="Período de gratificación" valor={detalle.semestreGratificacion} />
+        ) : (
+          <Campo etiqueta="Periodo de planilla" valor={mesEnTexto(detalle.periodoPlanilla || "-")} />
+        )}
       </Bloque>
 
       {/* CONCEPTOS */}

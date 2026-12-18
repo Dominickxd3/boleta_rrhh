@@ -13,6 +13,7 @@ export class UsersService implements OnApplicationBootstrap {
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
+    if (process.env.LOCAL_READ_ONLY === 'true') return;
     await this.seedAdmin();
   }
 

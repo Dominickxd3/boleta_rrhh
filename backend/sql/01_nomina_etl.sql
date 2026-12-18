@@ -1,3 +1,13 @@
+/*
+ * Requisitos del linked server del ERP antes de ejecutar este script:
+ *   EXEC sp_serveroption @server='10.10.1.3,8670', @optname='rpc out', @optvalue='true';
+ *   EXEC sp_serveroption @server='10.10.1.3,8670', @optname='remote proc transaction promotion', @optvalue='false';
+ * Sin "rpc out" el EXEC remoto falla con el error 7411
+ * ("Server ... is not configured for RPC"). Sin desactivar la promoción de
+ * transacciones, el INSERT ... EXEC falla con el error 7391 si MSDTC no está
+ * configurado entre ambos servidores.
+ */
+
 IF OBJECT_ID('dbo.NominaDetalle', 'U') IS NOT NULL
     DROP TABLE dbo.NominaDetalle;
 GO
@@ -101,7 +111,7 @@ BEGIN
 
     INSERT INTO dbo.NominaPeriodo (id_periodo, emp_codigo, id_remune, rem_anomes, rem_correl, rem_fecini, rem_fecfin, st_anulado)
     SELECT id_periodo, emp_codigo, id_remune, rem_anomes, rem_correl, rem_fecini, rem_fecfin, st_anulado
-    FROM [ERP_101013].[dbGP_2024_GP].[dbo].[MA002101]
+    FROM [10.10.1.3,8670].[dbGP_2024_GP].[dbo].[MA002101]
     WHERE emp_codigo = @emp_codigo AND id_remune = @id_remune;
 
     -- 2) Materializar detalle del periodo (el SP del ERP corre una sola vez)
@@ -119,7 +129,7 @@ BEGIN
         hor_descri, per_fecini, per_fecret, Est_Emple, tra_nroipss, cc_codigo, cc_descri, totDias,
         totHoras, totDiasFalta, todDiasDMedi, totHorasSob, totMinuto, totMinutoSob
     )
-    EXEC [ERP_101013].[dbGP_2024_GP].[dbo].[rpt_BolePagoPlame]
+    EXEC [10.10.1.3,8670].[dbGP_2024_GP].[dbo].[rpt_BolePagoPlame]
         @Tipo='01', @id_remune=@id_remune, @tra_tsel='Tod', @id_traba=0,
         @cen_tsel='Tod', @id_cencos=0, @per_TSel='Ran',
         @per_codigo=@per_codigo, @emp_codigo=@emp_codigo, @user_id=NULL;

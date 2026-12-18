@@ -21,9 +21,15 @@ export default function SignatureCanvas({ onChange }: Props) {
     });
     padRef.current = pad;
 
+    let tamanoPrevio = "";
     const resize = () => {
       const ratio = Math.max(window.devicePixelRatio || 1, 1);
       const rect = canvas.getBoundingClientRect();
+      // Redimensionar borra el dibujo: solo se hace si el recuadro cambió de
+      // tamaño de verdad (no cuando el teclado del celular achica la ventana).
+      const tamano = `${Math.round(rect.width)}x${Math.round(rect.height)}x${ratio}`;
+      if (tamano === tamanoPrevio) return;
+      tamanoPrevio = tamano;
       canvas.width = rect.width * ratio;
       canvas.height = rect.height * ratio;
       canvas.getContext("2d")?.scale(ratio, ratio);

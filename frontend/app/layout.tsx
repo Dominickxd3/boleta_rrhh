@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 
@@ -12,13 +12,21 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+// Al abrir el teclado del celular, la ventana se achica y el diseño se adapta
+// (en vez de empujar la página hacia arriba y fuera de la vista).
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  interactiveWidget: "resizes-content",
+};
+
 export const metadata: Metadata = {
-  title: "BoletasGP",
+  title: "Boletas RRHH",
   description: "Sistema de boletas de pago y firma de trabajadores",
   icons: {
-    icon: "/logo_gp.png",
-    shortcut: "/logo_gp.png",
-    apple: "/logo_gp.png",
+    icon: "/favicon-64.png",
+    shortcut: "/favicon-64.png",
+    apple: "/apple-touch-icon.png",
   },
 };
 

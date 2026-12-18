@@ -4,7 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { Clock } from "lucide-react";
 import { clearToken, clearUsuario, getToken } from "@/lib/api";
+import PantallaCarga, { CLAVE_RECIEN_INGRESO, EVENTO_PANEL_LISTO } from "@/components/PantallaCarga";
 import { AppSidebar } from "@/components/app-sidebar";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   SidebarInset,
   SidebarProvider,
@@ -17,7 +19,9 @@ const AVISO_ANTES_MS = 60 * 1000;
 const TITULOS: Record<string, string> = {
   "/panel": "Inicio",
   "/panel/trabajadores": "Trabajadores",
-  "/panel/boletas": "Boletas",
+  "/panel/boletas": "Boletas de pago",
+  "/panel/gratificacion": "Gratificación",
+  "/panel/auditoria": "Auditoría de firmas",
   "/panel/configuracion": "Configuración",
 };
 
@@ -30,12 +34,51 @@ export default function PanelLayout({
   const pathname = usePathname();
   const [avisoInactividad, setAvisoInactividad] = useState(false);
   const [segundosRestantes, setSegundosRestantes] = useState(60);
+  const [montado, setMontado] = useState(false);
   const resetRef = useRef<() => void>(() => {});
+  // Pantalla de carga al entrar desde el login: se queda hasta que la primera
+  // página avisa que cargó sus datos (máximo 12 s) y luego se desvanece.
+  const [carga, setCarga] = useState<"no" | "visible" | "saliendo">("no");
+
+  useEffect(() => {
+    if (sessionStorage.getItem(CLAVE_RECIEN_INGRESO) !== "1") return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- lee sessionStorage, solo existe en el cliente
+    setCarga("visible");
+    const inicio = Date.now();
+    let fin: ReturnType<typeof setTimeout>;
+    const ocultar = () => {
+      // La marca se borra recién aquí: en desarrollo React monta dos veces y el
+      // segundo montaje debe volver a encontrarla.
+      sessionStorage.removeItem(CLAVE_RECIEN_INGRESO);
+      window.removeEventListener(EVENTO_PANEL_LISTO, ocultar);
+      clearTimeout(tope);
+      fin = setTimeout(() => {
+        setCarga("saliendo");
+        fin = setTimeout(() => setCarga("no"), 300);
+      }, Math.max(0, 700 - (Date.now() - inicio)));
+    };
+    const tope = setTimeout(ocultar, 12000);
+    window.addEventListener(EVENTO_PANEL_LISTO, ocultar);
+    return () => {
+      window.removeEventListener(EVENTO_PANEL_LISTO, ocultar);
+      clearTimeout(tope);
+      clearTimeout(fin);
+    };
+  }, []);
+
+  // El panel depende de sessionStorage y de la fecha del navegador (filtros de
+  // periodo, etiquetas "(En curso)/(Futuro)"). Ese HTML se prerenderizaba en el
+  // build y, al cambiar el mes, no coincidía con el cliente (React #418).
+  // Renderizar el contenido recién después de montar evita el desajuste de
+  // hidratación y sirve datos correctos desde el primer render del cliente.
+  useEffect(() => {
+    setMontado(true);
+  }, []);
 
   useEffect(() => {
     const pagina = TITULOS[pathname] || "Panel";
     const aplicar = () => {
-      document.title = `${pagina} · BoletasGP`;
+      document.title = `${pagina} · Boletas RRHH`;
     };
     aplicar();
     // Next.js reaplica los metadatos después del render; reafirmamos en ticks posteriores
@@ -114,16 +157,35 @@ export default function PanelLayout({
   return (
     <SidebarProvider>
       <AppSidebar />
-      <SidebarInset className="bg-slate-50">
-        <header className="sticky top-0 z-10 flex h-12 items-center border-b bg-background px-4">
+      <SidebarInset className="min-w-0 bg-slate-50">
+        {/* Solo en móvil: es la única forma de abrir el menú. En escritorio se usa el logo del sidebar. */}
+        <header className="sticky top-0 z-10 flex h-12 items-center gap-2 border-b bg-background px-4 md:hidden">
           <SidebarTrigger />
+          <div className="h-5 w-px bg-border" aria-hidden />
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/logo_gp_icono.png" alt="" className="size-7 object-contain" />
+          <span className="truncate text-sm font-semibold text-foreground">
+            {TITULOS[pathname] || "Panel"}
+          </span>
         </header>
-        <div className="flex-1">
-          <div className="mx-auto w-full max-w-6xl px-4 py-6 lg:px-8">
-            {children}
+        <div className="min-w-0 flex-1">
+          <div className="w-full px-3 py-4 sm:px-4 sm:py-6 lg:px-8">
+            {montado ? (
+              <div key={pathname} className="anim-pagina">
+                {children}
+              </div>
+            ) : (
+              <div className="space-y-4" aria-hidden>
+                <Skeleton className="h-9 w-56" />
+                <Skeleton className="h-40 w-full" />
+                <Skeleton className="h-64 w-full" />
+              </div>
+            )}
           </div>
         </div>
       </SidebarInset>
+
+      {carga !== "no" && <PantallaCarga saliendo={carga === "saliendo"} />}
 
       {avisoInactividad && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4">

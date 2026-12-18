@@ -5,6 +5,10 @@ export interface DetalleItem {
 }
 
 export interface Detalle {
+  tipoDocumento?: 'MENSUAL' | 'GRATIFICACION';
+  semestreGratificacion?: string;
+  correl?: string;
+  fechaFinPeriodo?: string;
   ingresos: DetalleItem[];
   descuentos: DetalleItem[];
   aportes?: DetalleItem[];
@@ -41,6 +45,7 @@ export interface Detalle {
 }
 
 export interface Periodo {
+  tipo: 'MENSUAL' | 'GRATIFICACION';
   id_periodo: number;
   emp_codigo: string;
   id_remune: number;
@@ -114,6 +119,7 @@ export interface Boleta {
   anio: number;
   mes: number;
   estado: "PENDIENTE" | "FIRMADA";
+  firmaPrueba?: boolean;
   fechaFirmado: string | null;
   rutaPdf: string | null;
   urlFirma: string | null;
@@ -187,6 +193,9 @@ export interface EnviarMasivoResultado {
   errores: number;
   sinEmailDetalle?: { nombre: string; area: string }[];
   erroresDetalle?: { nombre: string; periodo: string; motivo: string }[];
+  /** Boletas saltadas porque su periodo aún no ha cerrado. */
+  bloqueadas?: number;
+  bloqueadasDetalle?: { nombre: string; periodo: string; motivo: string }[];
   topeAlcanzado?: boolean;
   duracionSeg?: number;
   usadosHoy?: number;

@@ -51,11 +51,12 @@ export class BoletasController {
     @Query('anio') anio?: string,
     @Query('mes') mes?: string,
     @Query('soloPendientes') soloPendientes?: string,
+    @Query('tipo') tipo?: string,
   ) {
     const { contenido, nombre } = await this.service.exportarCsv({
       anio,
       mes,
-      soloPendientes,
+      soloPendientes, tipo,
     });
     await this.service.auditar('exportar_csv', 'boleta', null, actorDe(req), `Exportó boletas ${anio ?? ''}-${mes ?? ''}`);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -73,8 +74,10 @@ export class BoletasController {
     @Query('anio') anio?: string,
     @Query('mes') mes?: string,
     @Query('soloPendientes') soloPendientes?: string,
+    @Query('tipo') tipo?: string,
+    @Query('soloConteos') soloConteos?: string,
   ) {
-    return this.service.porArea({ anio, mes, soloPendientes });
+    return this.service.porArea({ anio, mes, soloPendientes, tipo, soloConteos });
   }
 
   @Get('firmas-por-mes')

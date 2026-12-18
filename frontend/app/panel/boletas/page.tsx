@@ -1,8 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
 import {
   AlertTriangle,
+  CheckCircle2,
   BadgeCheck,
   Download,
   Eye,
@@ -10,6 +12,7 @@ import {
   FileText,
   Link2,
   Lock,
+  Mail,
   RefreshCw,
   Send,
   X,
@@ -145,6 +148,19 @@ const resumenEnvioHtml = (res: EnviarMasivoResultado): string => {
     html += `<div style="margin:8px 0;border:1px solid #fecaca;border-radius:8px;padding:8px 10px;background:#fff7f7"><b style="color:#b91c1c">No enviados (${res.erroresDetalle.length}):</b><br/>${lista}${resto}</div>`;
   }
 
+  // Saltadas por periodo no cerrado
+  if (res.bloqueadasDetalle && res.bloqueadasDetalle.length > 0) {
+    const lista = res.bloqueadasDetalle
+      .slice(0, 8)
+      .map((d) => `• ${d.nombre} <span style="color:#9ca3af">(${d.periodo})</span>`)
+      .join("<br/>");
+    const resto =
+      res.bloqueadasDetalle.length > 8
+        ? `<br/><span style="color:#6b7280">…y ${res.bloqueadasDetalle.length - 8} más</span>`
+        : "";
+    html += `<div style="margin:8px 0;border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;background:#f8fafc"><b style="color:#334155">Saltadas por periodo no cerrado (${res.bloqueadasDetalle.length}):</b><br/>${lista}${resto}</div>`;
+  }
+
   // Sin correo detalle
   if (res.sinEmailDetalle && res.sinEmailDetalle.length > 0) {
     const lista = res.sinEmailDetalle
@@ -178,13 +194,18 @@ const resumenEnvioHtml = (res: EnviarMasivoResultado): string => {
 };
 
 // Clasifica la boleta para etiqueta/detalle de estado
+/** Gratificación: julio = 1.er semestre, diciembre = 2.º semestre. */
+function nombreSemestre(mes: number): string {
+  return mes <= 7 ? "Enero – Julio" : "Julio – Diciembre";
+}
+
 function estadoBoleta(b: Boleta): {
   etiqueta: string;
   style: string;
   vencido: boolean;
 } {
   if (b.estado === "FIRMADA") {
-    return { etiqueta: "Firmada", style: "bg-green-100 text-green-700", vencido: false };
+    return { etiqueta: b.firmaPrueba ? "Firmada (prueba)" : "Firmada", style: "bg-green-100 text-green-700", vencido: false };
   }
   if (!b.emailEnviado) {
     return { etiqueta: "Pendiente", style: "bg-amber-100 text-amber-700", vencido: false };
@@ -200,27 +221,35 @@ function estadoBoleta(b: Boleta): {
 }
 
 export default function BoletasPage() {
-  const [periodoSeleccion] = useState(() => getPeriodoPersistido());
+  const esGratificacion = usePathname() === '/panel/gratificacion';
+  const tipo = esGratificacion ? 'GRATIFICACION' : 'MENSUAL';
+  // Una sola lectura de sessionStorage al montar. El layout del panel solo
+  // renderiza en el cliente, así que no hay desajuste de hidratación.
+  const [periodoSeleccion] = useState(() => getPeriodoPersistido(tipo));
   const [anio, setAnio] = useState(periodoSeleccion.anio);
   const [mes, setMes] = useState(periodoSeleccion.mes);
 
-  useEffect(() => {
-    const p = getPeriodoPersistido();
-    if (p.anio !== anio || p.mes !== mes) {
-      setAnio(p.anio);
-      setMes(p.mes);
-    }
-  }, []);
+  // Boletas y Gratificación comparten este componente: si cambia la ruta,
+  // se carga el periodo guardado de la otra vista durante el render.
+  const [tipoCargado, setTipoCargado] = useState(tipo);
+  if (tipoCargado !== tipo) {
+    const p = getPeriodoPersistido(tipo);
+    setTipoCargado(tipo);
+    setAnio(p.anio);
+    setMes(p.mes);
+  }
 
   const cambiarAnio = (nuevoAnio: string) => {
     setAnio(nuevoAnio);
-    guardarPeriodoPersistido(nuevoAnio, mes);
+    guardarPeriodoPersistido(nuevoAnio, mes, tipo);
+    setPorArea({ total: 0, areas: [] });
     setSeleccionadas(new Set());
   };
 
   const cambiarMes = (nuevoMes: string) => {
     setMes(nuevoMes);
-    guardarPeriodoPersistido(anio, nuevoMes);
+    guardarPeriodoPersistido(anio, nuevoMes, tipo);
+    setPorArea({ total: 0, areas: [] });
     setSeleccionadas(new Set());
   };
   const [porArea, setPorArea] = useState<PorAreaResultado>({
@@ -238,6 +267,30 @@ export default function BoletasPage() {
   const [vista, setVista] = useState<Boleta | null>(null);
   const [generando, setGenerando] = useState(false);
   const [enviando, setEnviando] = useState(false);
+  // Boletas cuyo correo se está enviando ahora (spinner en su fila).
+  const [enviandoIds, setEnviandoIds] = useState<Set<number>>(() => new Set());
+  const [progresoEnvio, setProgresoEnvio] = useState<{ hechos: number; total: number } | null>(null);
+  const cambiarEnviando = (ids: number[], activo: boolean) =>
+    setEnviandoIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (activo) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  /** Marca en la tabla, sin recargarla, las boletas cuyo correo ya salió. */
+  const marcarEnviadas = (ids: number[]) => {
+    const set = new Set(ids);
+    const ahora = new Date().toISOString();
+    setPorArea((prev) => ({
+      ...prev,
+      areas: prev.areas.map((a) => ({
+        ...a,
+        boletas: a.boletas.map((b) => (set.has(b.id) ? { ...b, emailEnviado: true, fechaEmail: ahora } : b)),
+      })),
+    }));
+  };
   const [seleccionadas, setSeleccionadas] = useState<Set<number>>(new Set());
   const [correoEstado, setCorreoEstado] = useState<CorreoEstado | null>(null);
 
@@ -253,19 +306,28 @@ export default function BoletasPage() {
 
   const [periodos, setPeriodos] = useState<Periodo[]>([]);
 
+  // Periodo (año-mes-tipo) al que corresponde lo que hay en porArea.
+  const [claveCargada, setClaveCargada] = useState("");
+  const solicitudPorArea = useRef(0);
   const cargarPorArea = useCallback(async () => {
+    const solicitud = ++solicitudPorArea.current;
     try {
       const data = await apiFetch<PorAreaResultado>(
-        `/boletas/por-area?anio=${anio}&mes=${mes}`,
+        `/boletas/por-area?anio=${anio}&mes=${mes}&tipo=${tipo}`,
       );
-      setPorArea(data);
+      if (solicitud === solicitudPorArea.current) {
+        setPorArea(data);
+        setClaveCargada(`${anio}-${mes}-${tipo}`);
+      }
     } catch {
       /* noop */
     }
-  }, [anio, mes]);
+  }, [anio, mes, tipo]);
 
   useEffect(() => {
+    setSeleccionadas(new Set());
     cargarPorArea();
+    return () => { solicitudPorArea.current++; };
   }, [cargarPorArea]);
 
   useEffect(() => {
@@ -289,11 +351,28 @@ export default function BoletasPage() {
     return () => clearInterval(id);
   }, [cargarPorArea]);
 
+  // Catálogo de periodos del ERP: al abrir, al volver a la pestaña y al refrescar,
+  // para que un periodo recién creado en el ERP aparezca sin recargar la página.
+  const cargarPeriodos = useCallback(async (): Promise<Periodo[] | null> => {
+    try {
+      const lista = await apiFetch<Periodo[]>("/nomina/periodos");
+      setPeriodos(lista);
+      return lista;
+    } catch {
+      return null;
+    }
+  }, []);
+
   useEffect(() => {
     apiFetch<Periodo[]>("/nomina/periodos")
       .then(setPeriodos)
       .catch(() => undefined);
-  }, []);
+    const alVolver = () => {
+      if (document.visibilityState === "visible") void cargarPeriodos();
+    };
+    document.addEventListener("visibilitychange", alVolver);
+    return () => document.removeEventListener("visibilitychange", alVolver);
+  }, [cargarPeriodos]);
 
   useEffect(() => {
     setPagina(1);
@@ -310,6 +389,8 @@ export default function BoletasPage() {
     }),
     [porArea],
   );
+
+  const porcentajeFirmadas = kpis.total > 0 ? (kpis.firmadas / kpis.total) * 100 : 0;
 
   const tabs = [
     { id: "todos" as const, label: "Todos", count: kpis.total },
@@ -363,80 +444,127 @@ export default function BoletasPage() {
     Math.min(pagina * POR_PAGINA, visibles.length),
   );
 
-  const periodoDelMes = useMemo(() => {
+  // Años con periodos en el ERP (del tipo de esta vista) + el año actual.
+  // Un año futuro aparece solo cuando el ERP crea su primer periodo.
+  const aniosDisponibles = useMemo(() => {
+    const anios = new Set<number>([new Date().getFullYear(), Number(anio)]);
+    for (const p of periodos) {
+      if (p.tipo === tipo) anios.add(Number(p.rem_anomes.slice(0, 4)));
+    }
+    return [...anios].filter((a) => a >= 2020).sort((a, b) => a - b);
+  }, [periodos, tipo, anio]);
+
+  const buscarPeriodo = useCallback((todos: Periodo[]) => {
     const anomes = `${anio}${mes}`;
-    const lista = periodos.filter((p) => p.rem_anomes === anomes);
+    const lista = todos.filter((p) => p.rem_anomes === anomes && p.tipo === tipo);
     return (
       lista.find((p) => p.st_anulado === "0") ??
       lista.find((p) => p.rem_correl === mes) ??
       lista[0]
     );
-  }, [periodos, anio, mes]);
+  }, [anio, mes, tipo]);
+  const periodoDelMes = useMemo(() => buscarPeriodo(periodos), [buscarPeriodo, periodos]);
 
   // Regla de negocio: ¿El período seleccionado está cerrado o en curso?
+  const fechaHoy = new Date();
+  const hoy8 = `${fechaHoy.getFullYear()}${String(fechaHoy.getMonth() + 1).padStart(2, '0')}${String(fechaHoy.getDate()).padStart(2, '0')}`;
   const esCerrado = useMemo(() => {
+    if (esGratificacion && periodoDelMes?.rem_fecfin) return periodoDelMes.rem_fecfin < hoy8;
     if (porArea.periodoInfo) return porArea.periodoInfo.esCerrado;
     return esPeriodoCerrado(anio, mes);
-  }, [porArea.periodoInfo, anio, mes]);
+  }, [porArea.periodoInfo, anio, mes, esGratificacion, periodoDelMes, hoy8]);
 
   const esEnCurso = useMemo(() => {
+    if (esGratificacion && periodoDelMes?.rem_fecfin) return periodoDelMes.rem_fecini <= hoy8 && periodoDelMes.rem_fecfin >= hoy8;
     if (porArea.periodoInfo) return porArea.periodoInfo.esEnCurso;
     return esPeriodoEnCurso(anio, mes);
-  }, [porArea.periodoInfo, anio, mes]);
+  }, [porArea.periodoInfo, anio, mes, esGratificacion, periodoDelMes, hoy8]);
 
   const envioMasivoBloqueado = !esCerrado;
 
-  const generar = async () => {
+  // Lectura del ERP en segundo plano: la pantalla sigue usable y se avisa con
+  // una barra arriba y un mensaje pequeño al terminar. El reporte del ERP
+  // tarda ~4 s por periodo y no depende de esta app.
+  const [importando, setImportando] = useState<string | null>(null);
+  // Resultado de la lectura del ERP: aviso flotante arriba a la derecha, bajo
+  // los selectores de año y mes (clase aviso-erp en globals.css).
+  // Aviso discreto arriba a la derecha con el resultado de la lectura del ERP.
+  const [aviso, setAviso] = useState<{ ok: boolean; texto: string; id: number } | null>(null);
+  const timerAviso = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cerrarAviso = () => {
+    if (timerAviso.current) clearTimeout(timerAviso.current);
+    setAviso(null);
+  };
+  const mostrarResultado = (ok: boolean, texto: string) => {
+    if (timerAviso.current) clearTimeout(timerAviso.current);
+    setAviso({ ok, texto, id: Date.now() });
+    timerAviso.current = setTimeout(() => setAviso(null), ok ? 4500 : 9000);
+  };
+  const autoImportados = useRef(new Set<string>());
+
+  const generar = async (automatico = false) => {
     const anomes = `${anio}${mes}`;
-    if (!periodoDelMes) {
-      Swal.fire({
-        icon: "warning",
-        title: "Sin periodo en el ERP",
-        text: `No hay periodo ${anomes} en la nómina del ERP.`,
-        confirmButtonColor: "#2563eb",
-      });
+    if (generando) return;
+    // Al refrescar a mano se vuelve a leer el catálogo del ERP, por si el periodo es nuevo.
+    const periodo = automatico ? periodoDelMes : buscarPeriodo((await cargarPeriodos()) ?? periodos);
+    if (!periodo) {
+      if (!automatico) {
+        Swal.fire({
+          icon: "warning",
+          title: "Sin periodo en el ERP",
+          text: `No hay ${esGratificacion ? 'gratificación' : 'planilla mensual'} en ${anomes} en el ERP.`,
+          confirmButtonColor: "#2563eb",
+        });
+      }
       return;
     }
+    const etiqueta = `${anomes}/${periodo.rem_correl}`;
     setGenerando(true);
-    Swal.fire({
-      title: "Refrescando boletas…",
-      html: `Leyendo la planilla de <b>${anomes}/${periodoDelMes.rem_correl}</b> desde el ERP`,
-      allowOutsideClick: false,
-      showConfirmButton: false,
-      didOpen: () => Swal.showLoading(),
-    });
+    setImportando(automatico
+      ? `Este periodo aún no tenía ${esGratificacion ? 'gratificaciones' : 'boletas'}: importando ${etiqueta} desde el ERP…`
+      : `Actualizando ${etiqueta} desde el ERP…`);
     try {
       const res = await apiFetch<GenerarResultado>("/nomina/generar", {
         method: "POST",
         body: JSON.stringify({
           anomes,
-          correl: periodoDelMes.rem_correl,
+          correl: periodo.rem_correl,
         }),
       });
-      Swal.fire({
-        icon: "success",
-        title: "Boletas actualizadas",
-        html:
+      await cargarPorArea();
+      mostrarResultado(
+        true,
           res.boletasGeneradas > 0
-            ? `Se importaron <b>${res.boletasGeneradas}</b> boletas de <b>${res.trabajadores}</b> trabajadores` +
-              (res.trabajadoresCreados > 0
-                ? `<br/>Se registraron <b>${res.trabajadoresCreados}</b> trabajadores nuevos`
-                : "")
-            : `Las boletas de los <b>${res.trabajadores}</b> trabajadores ya estaban importadas`,
-        confirmButtonColor: "#2563eb",
-      });
-      cargarPorArea();
+            ? `Se importaron ${res.boletasGeneradas} ${esGratificacion ? 'gratificaciones' : 'boletas'}` +
+              (res.trabajadoresCreados > 0 ? ` y ${res.trabajadoresCreados} trabajadores nuevos` : "")
+            : res.trabajadores > 0
+              ? `Actualizado desde el ERP: ${res.trabajadores} trabajadores, sin boletas nuevas`
+              : `El ERP aún no tiene datos para ${etiqueta}`,
+      );
     } catch (err) {
-      Swal.fire({
-        icon: "error",
-        title: "Error al refrescar",
-        text: (err as Error).message,
-        confirmButtonColor: "#dc2626",
-      });
+      mostrarResultado(false, `No se pudo leer el ERP: ${(err as Error).message}`);
     } finally {
       setGenerando(false);
+      setImportando(null);
     }
   };
+
+  // Si el periodo existe en el ERP pero aún no tiene boletas, se importa solo
+  // (una vez por periodo mientras la página esté abierta).
+  const claveActual = `${anio}-${mes}-${tipo}`;
+  useEffect(() => {
+    if (claveCargada !== claveActual || porArea.total > 0 || !periodoDelMes || generando) return;
+    // Solo periodos recientes (en curso o cerrados hace menos de 60 días): abrir
+    // un año antiguo no debe importar boletas viejas sin que nadie lo pida.
+    const limite = new Date(Date.now() - 60 * 86_400_000);
+    const limite8 = `${limite.getFullYear()}${String(limite.getMonth() + 1).padStart(2, "0")}${String(limite.getDate()).padStart(2, "0")}`;
+    if (!periodoDelMes.rem_fecfin || periodoDelMes.rem_fecfin.replace(/-/g, "").slice(0, 8) < limite8) return;
+    if (autoImportados.current.has(claveActual)) return;
+    autoImportados.current.add(claveActual);
+    void generar(true);
+    // generar depende del periodo actual, ya incluido en claveActual.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [claveCargada, claveActual, porArea.total, periodoDelMes, generando]);
 
   const enviarCorreo = async (b: Boleta) => {
     // Nota: el envío individual siempre está permitido.
@@ -460,22 +588,19 @@ export default function BoletasPage() {
       confirmButtonColor: "#2563eb",
     });
     if (!conf.isConfirmed) return;
+    // Sin ventanas que bloqueen: la fila muestra "Enviando…" y al terminar sale
+    // un aviso discreto. La tabla se actualiza en el sitio y se refresca por detrás.
+    cambiarEnviando([b.id], true);
     try {
       await apiFetch(`/boletas/${b.id}/enviar-correo`, { method: "POST" });
-      await Swal.fire({
-        icon: "success",
-        title: "Correo enviado",
-        text: `El link de firma se envió a ${email}`,
-        timer: 2000,
-        showConfirmButton: false,
-      });
-      cargarPorArea();
+      marcarEnviadas([b.id]);
+      mostrarResultado(true, `Correo enviado a ${email}`);
+      void cargarPorArea();
+      cargarCorreoEstado();
     } catch (err) {
-      await Swal.fire({
-        icon: "error",
-        title: "Error",
-        text: (err as Error).message,
-      });
+      mostrarResultado(false, `No se pudo enviar a ${email}: ${(err as Error).message}`);
+    } finally {
+      cambiarEnviando([b.id], false);
     }
   };
 
@@ -543,7 +668,7 @@ export default function BoletasPage() {
       await Swal.fire({
         icon: "warning",
         title: "Período en curso",
-        text: "El período actual permanece bloqueado para el envío masivo hasta que finalice el mes.",
+        text: `El período actual permanece bloqueado para el envío masivo hasta que finalice ${esGratificacion ? 'el período de gratificación' : 'el mes'}.`,
         confirmButtonColor: "#2563eb",
       });
       return;
@@ -559,51 +684,118 @@ export default function BoletasPage() {
       confirmButtonColor: "#2563eb",
     });
     if (!conf.isConfirmed) return;
+    // Se envía por tandas para mostrar el avance y marcar cada fila al salir su
+    // correo. El servidor mantiene la pausa entre correos que pide Gmail.
+    const TANDA = 5;
+    const inicio = Date.now();
+    const total: EnviarMasivoResultado = {
+      total: ids.length, enviados: 0, sinEmail: 0, yaEnviados: 0, errores: 0,
+      sinEmailDetalle: [], erroresDetalle: [], bloqueadas: 0, bloqueadasDetalle: [],
+    };
+    let fallo: string | null = null;
     setEnviando(true);
-    Swal.fire({
-      title: "Enviando correos…",
-      allowOutsideClick: false,
-      showConfirmButton: false,
-      didOpen: () => Swal.showLoading(),
-    });
-    try {
-      const res = await apiFetch<EnviarMasivoResultado>("/boletas/enviar-masivo", {
-        method: "POST",
-        body: JSON.stringify({ ids }),
-      });
-      Swal.fire({
-        icon: res.errores > 0 && res.enviados === 0 ? "error" : "success",
-        title:
-          res.errores > 0 && res.enviados === 0
-            ? "Ninguno enviado"
-            : "Correos enviados",
-        html: resumenEnvioHtml(res),
-        width: 480,
-        confirmButtonColor: "#2563eb",
-      });
-      setSeleccionadas(new Set());
-      cargarPorArea();
-      cargarCorreoEstado();
-    } catch (err) {
-      Swal.fire({
-        icon: "error",
-        title: "Error al enviar",
-        text: (err as Error).message,
-        confirmButtonColor: "#dc2626",
-      });
-    } finally {
-      setEnviando(false);
+    setProgresoEnvio({ hechos: 0, total: ids.length });
+    for (let i = 0; i < ids.length; i += TANDA) {
+      const tanda = ids.slice(i, i + TANDA);
+      cambiarEnviando(tanda, true);
+      try {
+        const res = await apiFetch<EnviarMasivoResultado>("/boletas/enviar-masivo", {
+          method: "POST",
+          body: JSON.stringify({ ids: tanda }),
+        });
+        total.enviados += res.enviados;
+        total.sinEmail += res.sinEmail;
+        total.yaEnviados += res.yaEnviados;
+        total.errores += res.errores;
+        total.bloqueadas = (total.bloqueadas ?? 0) + (res.bloqueadas ?? 0);
+        total.sinEmailDetalle!.push(...(res.sinEmailDetalle ?? []));
+        total.erroresDetalle!.push(...(res.erroresDetalle ?? []));
+        total.bloqueadasDetalle!.push(...(res.bloqueadasDetalle ?? []));
+        Object.assign(total, {
+          topeAlcanzado: res.topeAlcanzado, usadosHoy: res.usadosHoy, restantesHoy: res.restantesHoy,
+          limiteDiario: res.limiteDiario, smtpEstado: res.smtpEstado,
+          ultimoError: res.ultimoError, ultimoErrorFecha: res.ultimoErrorFecha,
+        });
+        // Las que no dieron error ni quedaron sin correo/bloqueadas salieron.
+        const noSalieron = new Set([
+          ...(res.erroresDetalle ?? []).map((e) => e.nombre),
+          ...(res.sinEmailDetalle ?? []).map((e) => e.nombre),
+          ...(res.bloqueadasDetalle ?? []).map((e) => e.nombre),
+        ]);
+        if (res.enviados > 0) {
+          marcarEnviadas(
+            boletas.filter((b) => tanda.includes(b.id) && !noSalieron.has(b.trabajador.nombreCompleto)).map((b) => b.id),
+          );
+        }
+        setSeleccionadas((prev) => {
+          const next = new Set(prev);
+          tanda.forEach((id) => next.delete(id));
+          return next;
+        });
+      } catch (err) {
+        fallo = (err as Error).message;
+      } finally {
+        cambiarEnviando(tanda, false);
+      }
+      setProgresoEnvio({ hechos: Math.min(i + TANDA, ids.length), total: ids.length });
+      if (fallo || total.topeAlcanzado) break;
     }
+    total.duracionSeg = Math.round((Date.now() - inicio) / 1000);
+    setProgresoEnvio(null);
+    setEnviando(false);
+    void cargarPorArea();
+    cargarCorreoEstado();
+
+    const conProblemas =
+      !!fallo || total.errores > 0 || total.sinEmail > 0 || !!total.topeAlcanzado || (total.bloqueadas ?? 0) > 0;
+    if (!conProblemas) {
+      mostrarResultado(true, `${total.enviados} ${total.enviados === 1 ? "correo enviado" : "correos enviados"}`);
+      return;
+    }
+    // Solo si algo no salió se abre el resumen detallado.
+    void Swal.fire({
+      icon: total.enviados === 0 ? "error" : "warning",
+      title: fallo ? "El envío se detuvo" : total.enviados === 0 ? "Ninguno enviado" : "Envío con observaciones",
+      html: (fallo ? `<p style="margin:0 0 10px;color:#b91c1c">${fallo}</p>` : "") + resumenEnvioHtml(total),
+      width: 480,
+      confirmButtonColor: "#111827",
+    });
   };
 
   const copiar = async (id: number | null, texto: string, label: string) => {
+    let enlace = texto;
     try {
-      await navigator.clipboard.writeText(texto);
       if (id != null) {
-        apiFetch(`/boletas/${id}/copiar-link`, { method: "POST" }).catch(
-          () => undefined,
-        );
+        const res = await apiFetch<{ urlFirma: string }>(`/boletas/${id}/copiar-link`, { method: "POST" });
+        enlace = res.urlFirma;
       }
+    } catch (err) {
+      await Swal.fire({ icon: "error", title: "No se pudo obtener el enlace", text: (err as Error).message });
+      return;
+    }
+    try {
+      let copiado = false;
+      if (navigator.clipboard) {
+        try {
+          await navigator.clipboard.writeText(enlace);
+          copiado = true;
+        } catch { /* Usar la alternativa para navegadores que bloquean clipboard. */ }
+      }
+      if (!copiado) {
+        const campo = document.createElement("textarea");
+        campo.value = enlace;
+        campo.style.position = "fixed";
+        campo.style.opacity = "0";
+        document.body.appendChild(campo);
+        try {
+          campo.focus();
+          campo.select();
+          copiado = document.execCommand("copy");
+        } finally {
+          campo.remove();
+        }
+      }
+      if (!copiado) throw new Error("Portapapeles no disponible");
       await Swal.fire({
         icon: "success",
         title: "Copiado",
@@ -612,14 +804,14 @@ export default function BoletasPage() {
         showConfirmButton: false,
       });
     } catch {
-      window.prompt("Copiar manualmente:", texto);
+      window.prompt("Copiar manualmente:", enlace);
     }
   };
 
   const exportar = async () => {
     try {
       const token = getToken();
-      const params = new URLSearchParams({ anio, mes });
+      const params = new URLSearchParams({ anio, mes, tipo });
       const res = await fetch(`${API_URL}/boletas/exportar?${params.toString()}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
@@ -628,7 +820,7 @@ export default function BoletasPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `boletas_${anio}-${mes}.csv`;
+      a.download = `${esGratificacion ? 'gratificaciones' : 'boletas'}_${anio}-${mes}.csv`;
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -645,10 +837,33 @@ export default function BoletasPage() {
 
   return (
     <div className="space-y-6">
+      {aviso && (
+        <div
+          key={aviso.id}
+          role="status"
+          aria-live="polite"
+          className="aviso-suave fixed right-4 top-4 z-[80] flex w-[min(22rem,calc(100vw-2rem))] items-start gap-2.5 rounded-lg border border-gray-200 bg-white/95 px-3.5 py-3 text-sm shadow-lg shadow-gray-900/5 backdrop-blur"
+        >
+          {aviso.ok ? (
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-green-600" />
+          ) : (
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+          )}
+          <p className="min-w-0 flex-1 leading-snug text-gray-700">{aviso.texto}</p>
+          <button
+            type="button"
+            onClick={cerrarAviso}
+            aria-label="Cerrar aviso"
+            className="-m-1 rounded p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
       <div className="flex flex-wrap items-end gap-4">
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-2xl font-bold">Boletas</h1>
+            <h1 className="text-2xl font-bold">{esGratificacion ? 'Gratificación' : 'Boletas'}</h1>
             {esEnCurso ? (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 border border-amber-300 px-3 py-0.5 text-xs font-semibold text-amber-800">
                 <Lock className="h-3.5 w-3.5 text-amber-700" />
@@ -666,9 +881,6 @@ export default function BoletasPage() {
               </span>
             )}
           </div>
-          <p className="text-gray-500 text-sm mt-0.5">
-            {nombreMes(Number(mes))} {anio}
-          </p>
         </div>
         <div className="flex flex-wrap gap-2 ml-auto">
           <select
@@ -676,7 +888,7 @@ export default function BoletasPage() {
             onChange={(e) => cambiarAnio(e.target.value)}
             className="rounded-lg border border-gray-300 px-3 py-2"
           >
-            {[2024, 2025, 2026, 2027, 2028].map((a) => (
+            {aniosDisponibles.map((a) => (
               <option key={a} value={a}>
                 {a}
               </option>
@@ -687,15 +899,19 @@ export default function BoletasPage() {
             onChange={(e) => cambiarMes(e.target.value)}
             className="rounded-lg border border-gray-300 px-3 py-2"
           >
-            {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => {
+            {(esGratificacion ? [7, 12] : Array.from({ length: 12 }, (_, i) => i + 1)).map((m) => {
               const val = String(m).padStart(2, "0");
-              const mCerrado = esPeriodoCerrado(anio, val);
-              const mEnCurso = esPeriodoEnCurso(anio, val);
-              const etiqueta = mEnCurso
-                ? `${nombreMes(m)} (En curso)`
+              const grat = esGratificacion ? periodos.find((p) => p.tipo === tipo && p.rem_anomes === `${anio}${val}`) : undefined;
+              const mCerrado = grat ? grat.rem_fecfin < hoy8 : esPeriodoCerrado(anio, val);
+              const mEnCurso = grat ? grat.rem_fecini <= hoy8 && grat.rem_fecfin >= hoy8 : esPeriodoEnCurso(anio, val);
+              const nombre = esGratificacion ? nombreSemestre(m) : nombreMes(m);
+              const etiqueta = esGratificacion && !grat && periodos.length > 0
+                ? `${nombre} (Sin gratificación)`
+                : mEnCurso
+                ? `${nombre} (En curso)`
                 : mCerrado
-                  ? `${nombreMes(m)}`
-                  : `${nombreMes(m)} (Futuro)`;
+                  ? nombre
+                  : `${nombre} (Futuro)`;
               return (
                 <option key={m} value={val}>
                   {etiqueta}
@@ -704,15 +920,44 @@ export default function BoletasPage() {
             })}
           </select>
           <button
-            onClick={generar}
+            onClick={() => void generar()}
             disabled={generando}
-            title="Refrescar boletas del periodo"
+            title={esGratificacion ? 'Refrescar gratificaciones del período' : 'Refrescar boletas del período'}
             className="inline-flex items-center justify-center rounded-lg border border-gray-300 bg-white px-3 py-2 text-gray-700 hover:bg-gray-50 disabled:opacity-50"
           >
             <RefreshCw className={`h-4 w-4 ${generando ? "animate-spin" : ""}`} />
           </button>
         </div>
       </div>
+
+      {/* ====== Importación desde el ERP (no bloquea la pantalla) ====== */}
+      {importando ? (
+        <div role="status" className="flex items-center gap-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900 shadow-sm">
+          <RefreshCw className="h-4 w-4 shrink-0 animate-spin text-blue-600" />
+          <span className="font-medium">{importando}</span>
+          <span className="ml-auto hidden text-xs text-blue-700 sm:inline">Puedes seguir usando la página.</span>
+        </div>
+      ) : null}
+
+      {progresoEnvio && (
+        <div role="status" className="rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm shadow-sm">
+          <div className="flex items-center gap-3">
+            <Send className="h-4 w-4 shrink-0 text-gray-500" />
+            <span className="font-medium text-gray-800">
+              Enviando correos… {progresoEnvio.hechos} de {progresoEnvio.total}
+            </span>
+            <span className="ml-auto hidden text-xs text-gray-500 sm:inline">
+              Puedes seguir revisando la lista. No cierres esta página.
+            </span>
+          </div>
+          <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-gray-100">
+            <div
+              className="h-full rounded-full bg-gray-900 transition-[width] duration-500"
+              style={{ width: `${Math.max(4, (progresoEnvio.hechos / progresoEnvio.total) * 100)}%` }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* ====== Banner Informativo Período en Curso ====== */}
       {envioMasivoBloqueado && (
@@ -725,131 +970,155 @@ export default function BoletasPage() {
                 : "Período no cerrado – envío masivo bloqueado"}
             </p>
             <p className="mt-0.5 text-amber-800">
-              Las boletas de este período están disponibles únicamente para consulta y visualización. El envío masivo de correos permanecerá bloqueado hasta que finalice el mes para prevenir envíos prematuros o accidentales.
+              Las boletas de este período están disponibles únicamente para consulta y visualización. El envío masivo de correos permanecerá bloqueado hasta que finalice {esGratificacion ? 'el período de gratificación' : 'el mes'} para prevenir envíos prematuros.
             </p>
           </div>
         </div>
       )}
 
       {/* ====== KPIs ====== */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div className="rounded-xl bg-white shadow p-5 flex items-center gap-4">
-          <div className="rounded-lg bg-gray-100 p-3 shrink-0">
-            <FileText className="h-6 w-6 text-gray-800" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">
-              Total boletas
-            </p>
-            <p className="text-3xl font-bold text-black">{kpis.total}</p>
-          </div>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+          <p className="flex items-center gap-2 text-sm font-medium text-gray-600">
+            <FileText className="h-4 w-4 text-gray-500" />
+            {esGratificacion ? "Total de gratificaciones" : "Total de boletas"}
+          </p>
+          <p className="mt-3 text-3xl font-bold text-gray-900">{kpis.total}</p>
+          <p className="mt-2 text-sm text-gray-500">Documentos registrados</p>
         </div>
-        <div className="rounded-xl bg-white shadow p-5 flex items-center gap-4">
-          <div className="rounded-lg bg-gray-100 p-3 shrink-0">
-            <BadgeCheck className="h-6 w-6 text-gray-800" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">
-              Firmadas
-            </p>
-            <p className="text-3xl font-bold text-black">{kpis.firmadas}</p>
-          </div>
-        </div>
-      </div>
 
-      {/* ====== Toolbar ====== */}
-      <div className="flex flex-wrap items-center gap-3">
-        <input
-          value={busqueda}
-          onChange={(e) => setBusqueda(e.target.value)}
-          placeholder="Buscar por nombre o DNI…"
-          className="w-full sm:max-w-xs rounded-lg border border-gray-300 px-3 py-2 text-sm"
-        />
-        <AreaSelect
-          value={areaFiltro}
-          onChange={setAreaFiltro}
-          areas={areas}
-          className="w-full sm:max-w-xs"
-        />
-        <button
-          onClick={exportar}
-          className="ml-auto inline-flex items-center gap-2 rounded-lg border border-gray-300 px-4 py-2 text-sm text-gray-700 font-medium hover:bg-gray-50"
-        >
-          <Download className="h-4 w-4" />
-          Exportar Excel
-        </button>
-      </div>
-
-      {/* ====== Pestañas ====== */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            onClick={() => setTab(t.id)}
-            className={`rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors ${
-              tab === t.id
-                ? "bg-gray-900 text-white"
-                : "bg-white text-gray-600 border border-gray-200 hover:bg-gray-50"
-            }`}
-          >
-            {t.label}
-            <span
-              className={`ml-1.5 ${
-                tab === t.id ? "text-gray-300" : "text-gray-400"
-              }`}
-            >
-              {t.count}
-            </span>
-          </button>
-        ))}
-        {seleccionadas.size > 0 && (
-          <button
-            onClick={enviarSeleccionadas}
-            disabled={enviando || envioMasivoBloqueado}
-            title={
-              envioMasivoBloqueado
-                ? "El envío masivo está bloqueado para el período en curso hasta fin de mes"
-                : `Enviar ${seleccionadas.size} boletas`
-            }
-            className="ml-auto inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-1.5 text-sm text-gray-700 font-medium hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            {envioMasivoBloqueado ? (
-              <Lock className="h-4 w-4 text-amber-600" />
-            ) : (
-              <Send className="h-4 w-4" />
-            )}
-            Enviar ({seleccionadas.size})
-          </button>
-        )}
-        {correoEstado && (
+        <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+          <p className="flex items-center gap-2 text-sm font-medium text-gray-600">
+            <FileCheck2 className="h-4 w-4 text-gray-500" />
+            {esGratificacion ? "Gratificaciones firmadas" : "Boletas firmadas"}
+          </p>
+          <p className="mt-3 text-3xl font-bold text-gray-900">
+            {kpis.firmadas}
+            <span className="ml-1.5 text-base font-semibold text-gray-400">/ {kpis.total}</span>
+          </p>
           <div
-            className={`ml-2 inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium ${
-              correoEstado.restantesHoy <= 0
-                ? "border-red-300 bg-red-50 text-red-700"
-                : correoEstado.estado === "bloqueado" || correoEstado.estado === "indisponible"
-                  ? "border-amber-300 bg-amber-50 text-amber-700"
-                  : "border-gray-300 bg-white text-gray-600"
-            }`}
-            title={
-              correoEstado.restantesHoy <= 0
+            className="mt-3 h-2 overflow-hidden rounded-full bg-gray-100"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(porcentajeFirmadas)}
+            aria-label="Porcentaje firmado"
+          >
+            <div
+              className="h-full rounded-full bg-green-600 transition-[width] duration-700"
+              style={{ width: `${porcentajeFirmadas}%` }}
+            />
+          </div>
+          <p className="mt-2 text-sm text-gray-500">{porcentajeFirmadas.toFixed(1)}% completado</p>
+        </div>
+
+        <div
+          className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm sm:col-span-2 lg:col-span-1"
+          title={
+            !correoEstado
+              ? undefined
+              : correoEstado.restantesHoy <= 0
                 ? "Se alcanzó el límite de envíos de hoy"
                 : correoEstado.ultimoError
                   ? `Detalle: ${correoEstado.ultimoError}`
                   : `Enviados hoy: ${correoEstado.usadosHoy} de ${correoEstado.limiteDiario}`
-            }
+          }
+        >
+          <p className="flex items-center gap-2 text-sm font-medium text-gray-600">
+            <Mail className="h-4 w-4 text-gray-500" />
+            Capacidad de envío
+            {correoEstado && (
+              <span
+                className={`ml-auto h-2 w-2 rounded-full ${
+                  correoEstado.restantesHoy <= 0
+                    ? "bg-red-500"
+                    : correoEstado.estado === "ok"
+                      ? "bg-green-500"
+                      : "bg-amber-500"
+                }`}
+                aria-hidden
+              />
+            )}
+          </p>
+          <p
+            className={`mt-3 text-3xl font-bold ${
+              correoEstado && correoEstado.restantesHoy <= 0 ? "text-red-600" : "text-gray-900"
+            }`}
           >
-            <span
-              className={`h-2 w-2 rounded-full ${
-                correoEstado.restantesHoy <= 0
-                  ? "bg-red-500"
-                  : correoEstado.estado === "ok"
-                    ? "bg-green-500"
-                    : "bg-amber-500"
-              }`}
-            />
-            Envíos de hoy: {correoEstado.restantesHoy} disponibles
+            {correoEstado ? correoEstado.restantesHoy : "—"}
+          </p>
+          <p className="mt-2 text-sm text-gray-500">
+            {!correoEstado
+              ? "Consultando el correo…"
+              : correoEstado.restantesHoy <= 0
+                ? "Límite de hoy alcanzado"
+                : correoEstado.estado === "bloqueado" || correoEstado.estado === "indisponible"
+                  ? "El correo tiene problemas"
+                  : "Correos disponibles hoy"}
+          </p>
+        </div>
+      </div>
+
+      {/* ====== Filtros y acciones ====== */}
+      <div className="flex flex-wrap items-start gap-3">
+        <div className="flex flex-1 flex-wrap items-center gap-3">
+          <input
+            value={busqueda}
+            onChange={(e) => setBusqueda(e.target.value)}
+            placeholder="Buscar por nombre o DNI…"
+            className="w-full sm:max-w-xs rounded-lg border border-gray-300 px-3 py-2 text-sm"
+          />
+          <AreaSelect
+            value={areaFiltro}
+            onChange={setAreaFiltro}
+            areas={areas}
+            className="w-full sm:max-w-xs"
+          />
+          <select
+            value={tab}
+            onChange={(e) => setTab(e.target.value as typeof tab)}
+            aria-label="Filtrar por estado"
+            className="w-full sm:w-auto sm:min-w-56 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700"
+          >
+            {tabs.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.id === "todos" ? "Todos los estados" : t.label} ({t.count})
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="ml-auto flex flex-col items-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
+            {(seleccionadas.size > 0 || enviando) && (
+              <button
+                onClick={enviarSeleccionadas}
+                disabled={enviando || envioMasivoBloqueado}
+                title={
+                  envioMasivoBloqueado
+                    ? "El envío masivo está bloqueado para el período en curso hasta fin de mes"
+                    : `Enviar ${seleccionadas.size} boletas`
+                }
+                className="inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm text-gray-700 font-medium hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {envioMasivoBloqueado ? (
+                  <Lock className="h-4 w-4 text-amber-600" />
+                ) : enviando ? (
+                  <RefreshCw className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Send className="h-4 w-4" />
+                )}
+                {enviando ? "Enviando…" : `Enviar (${seleccionadas.size})`}
+              </button>
+            )}
+            <button
+              onClick={exportar}
+              className="inline-flex items-center gap-2 rounded-lg border border-gray-300 px-4 py-2 text-sm text-gray-700 font-medium hover:bg-gray-50"
+            >
+              <Download className="h-4 w-4" />
+              Exportar Excel
+            </button>
           </div>
-        )}
+        </div>
       </div>
 
       {/* ====== Tarjetas (móvil) ====== */}
@@ -920,7 +1189,11 @@ export default function BoletasPage() {
                       : "Seleccionar boleta"
                   }
                 />
-                {b.emailEnviado ? (
+                {enviandoIds.has(b.id) ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600">
+                    <RefreshCw className="h-3 w-3 animate-spin" /> Enviando…
+                  </span>
+                ) : b.emailEnviado ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-700">
                     <BadgeCheck className="h-3 w-3" /> Enviado
                   </span>
@@ -938,7 +1211,7 @@ export default function BoletasPage() {
                 >
                   <Eye className="h-4 w-4" />
                 </button>
-                {b.urlFirma && (
+                {b.urlFirma && b.estado !== "FIRMADA" && (
                   <button
                     onClick={() => copiar(b.id, b.urlFirma!, "Link de firma")}
                     title="Copiar link"
@@ -970,10 +1243,11 @@ export default function BoletasPage() {
                 {b.estado !== "FIRMADA" && (
                   <button
                     onClick={() => enviarCorreo(b)}
+                    disabled={enviandoIds.has(b.id)}
                     title={b.emailEnviado ? "Reenviar correo" : "Enviar correo"}
                     className={accionIcono}
                   >
-                    <Send className="h-4 w-4" />
+                    {enviandoIds.has(b.id) ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                   </button>
                 )}
               </div>
@@ -1077,7 +1351,11 @@ export default function BoletasPage() {
                   })()}
                   </td>
                   <td className="px-4 py-2">
-                    {b.emailEnviado ? (
+                    {enviandoIds.has(b.id) ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600">
+                        <RefreshCw className="h-3 w-3 animate-spin" /> Enviando…
+                      </span>
+                    ) : b.emailEnviado ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-700">
                         <BadgeCheck className="h-3 w-3" /> Enviado
                       </span>
@@ -1096,7 +1374,7 @@ export default function BoletasPage() {
                       >
                         <Eye className="h-4 w-4" />
                       </button>
-                      {b.urlFirma && (
+                      {b.urlFirma && b.estado !== "FIRMADA" && (
                         <button
                           onClick={() => copiar(b.id, b.urlFirma!, "Link de firma")}
                           title="Copiar link de firma"
@@ -1128,10 +1406,11 @@ export default function BoletasPage() {
                       {b.estado !== "FIRMADA" && (
                         <button
                           onClick={() => enviarCorreo(b)}
+                          disabled={enviandoIds.has(b.id)}
                           title={b.emailEnviado ? "Reenviar correo" : "Enviar correo"}
                           className={accionIcono}
                         >
-                          <Send className="h-4 w-4" />
+                          {enviandoIds.has(b.id) ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                         </button>
                       )}
                     </div>
@@ -1142,13 +1421,15 @@ export default function BoletasPage() {
                 <tr>
                   <td colSpan={6} className="px-4 py-10 text-center">
                     <p className="text-gray-400">
-                      {porArea.total === 0
-                        ? `No hay boletas para ${nombreMes(Number(mes))} ${anio}. Pulsa el botón de refrescar (↻) al lado del mes para generarlas desde la nómina del ERP.`
+                      {importando && porArea.total === 0
+                        ? "Importando desde el ERP… aparecerán aquí en unos segundos."
+                        : porArea.total === 0
+                        ? `No hay ${esGratificacion ? "gratificaciones" : "boletas"} para ${esGratificacion ? nombreSemestre(Number(mes)) : nombreMes(Number(mes))} ${anio}${periodoDelMes ? "." : " en el ERP."}`
                         : "No hay boletas que coincidan con los filtros"}
                     </p>
-                    {porArea.total === 0 && (
+                    {porArea.total === 0 && !importando && periodoDelMes && (
                       <button
-                        onClick={generar}
+                        onClick={() => void generar()}
                         disabled={generando}
                         className="mt-3 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm text-white font-medium hover:bg-blue-700 disabled:opacity-50"
                       >
@@ -1225,7 +1506,7 @@ export default function BoletasPage() {
               )}
             </div>
             <div className="flex justify-end border-t border-gray-100 px-5 py-4">
-              {vista.urlFirma && (
+              {vista.urlFirma && vista.estado !== "FIRMADA" && (
                 <button
                   onClick={() => copiar(vista.id, vista.urlFirma!, "Link de firma")}
                   className="mr-auto inline-flex items-center gap-2 rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200"

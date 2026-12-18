@@ -4,6 +4,8 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { AuditoriaService, type ActorAuditoria } from '../auditoria/auditoria.service';
 import { BoletasService } from '../boletas/boletas.service';
+import { movimientoSueldoBasico } from '../boletas/dias-boleta';
+import { TipoDocumento } from '../boletas/tipo-documento';
 import { WorkersService } from '../workers/workers.service';
 
 export interface ConceptoItem {
@@ -13,6 +15,9 @@ export interface ConceptoItem {
 }
 
 export interface DetalleNomina {
+  tipoDocumento?: TipoDocumento;
+  correl?: string;
+  fechaFinPeriodo?: string;
   empresa: string;
   ruc: string;
   direccion: string;
@@ -58,6 +63,7 @@ export interface DetalleNomina {
 }
 
 export interface Periodo {
+  tipo: TipoDocumento;
   id_periodo: number;
   emp_codigo: string;
   id_remune: number;
@@ -69,6 +75,7 @@ export interface Periodo {
 }
 
 interface Fila {
+  id_concep: number;
   id_traba: number;
   tra_nrodni: string;
   tra_apepat: string;
@@ -81,6 +88,7 @@ interface Fila {
   Est_Emple: string;
   reg_descri: string;
   reg_fecins: string;
+  per_fecini: string;
   tra_nroafp: string;
   SdoBasico: number;
   SdoBasFam: number;
@@ -108,6 +116,14 @@ interface Fila {
 @Injectable()
 export class NominaService {
   private readonly logger = new Logger(NominaService.name);
+  private colaNomina: Promise<unknown> = Promise.resolve();
+
+  // La ETL comparte una tabla de trabajo: dos generaciones simultáneas pueden mezclar períodos.
+  private enSerie<T>(operacion: () => Promise<T>): Promise<T> {
+    const resultado = this.colaNomina.then(operacion);
+    this.colaNomina = resultado.catch(() => undefined);
+    return resultado;
+  }
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
@@ -127,9 +143,13 @@ export class NominaService {
 
   /**
    * Ejecuta el SP local que materializa el periodo en NominaDetalle.
-   * Es el UNICO punto que consulta el ERP (vía linked server, una vez por periodo).
+   * Materializa los conceptos del ERP vía linked server una vez por período.
    */
-  async sincronizar(
+  async sincronizar(anomes: string, correl: string, actor?: ActorAuditoria) {
+    return this.enSerie(() => this.sincronizarPeriodo(anomes, correl, actor));
+  }
+
+  private async sincronizarPeriodo(
     anomes: string,
     correl: string,
     actor?: ActorAuditoria,
@@ -166,11 +186,18 @@ export class NominaService {
 
   async getPeriodos(): Promise<Periodo[]> {
     const rows = await this.dataSource.query(
-      `SELECT id_periodo, emp_codigo, id_remune, rem_anomes, rem_correl, rem_fecini, rem_fecfin, st_anulado
-       FROM dbo.NominaPeriodo
-       ORDER BY rem_anomes DESC, rem_correl DESC`,
+      `SELECT p.id_periodo, p.emp_codigo, p.id_remune, p.rem_anomes, p.rem_correl,
+              p.rem_fecini, p.rem_fecfin, p.st_anulado,
+              CASE WHEN EXISTS (SELECT 1 FROM [10.10.1.3,8670].[dbGP_2024_GP].[dbo].[RH001020] d
+                WHERE d.id_periodo=p.id_periodo AND d.id_concep IN (19,20,37))
+                THEN 'GRATIFICACION' ELSE 'MENSUAL' END AS tipo
+       FROM [10.10.1.3,8670].[dbGP_2024_GP].[dbo].[MA002101] p
+       WHERE p.emp_codigo=@0 AND p.id_remune=@1
+       ORDER BY p.rem_anomes DESC, p.rem_correl DESC`,
+      [this.config.get<string>('NOMINA_EMP_CODIGO', '003'), Number(this.config.get<string>('NOMINA_ID_REMUNE', '1'))],
     );
     return rows.map((r: Record<string, unknown>) => ({
+      tipo: r.tipo === 'GRATIFICACION' ? 'GRATIFICACION' : 'MENSUAL',
       id_periodo: Number(r.id_periodo),
       emp_codigo: this.txt(r.emp_codigo),
       id_remune: Number(r.id_remune),
@@ -180,6 +207,29 @@ export class NominaService {
       rem_fecfin: this.txt(r.rem_fecfin),
       st_anulado: this.txt(r.st_anulado),
     }));
+  }
+
+  /**
+   * Tipo del periodo según el ERP, con la misma regla que el selector de periodos
+   * (getPeriodos). No se usan los id_concep de las filas de la planilla: en el
+   * reporte del ERP los códigos 19 y 20 son "SEGURO VIDA LEY" y aparecen en
+   * planillas mensuales. Si el ERP no responde, se mira la descripción del concepto.
+   */
+  private async tipoDelPeriodo(anomes: string, correl: string, filas: Fila[]): Promise<TipoDocumento> {
+    try {
+      const r: { tipo: string }[] = await this.dataSource.query(
+        `SELECT TOP 1 CASE WHEN EXISTS (SELECT 1 FROM [10.10.1.3,8670].[dbGP_2024_GP].[dbo].[RH001020] d
+                  WHERE d.id_periodo=p.id_periodo AND d.id_concep IN (19,20,37))
+                  THEN 'GRATIFICACION' ELSE 'MENSUAL' END AS tipo
+         FROM [10.10.1.3,8670].[dbGP_2024_GP].[dbo].[MA002101] p
+         WHERE p.emp_codigo=@0 AND p.id_remune=@1 AND p.rem_anomes=@2 AND p.rem_correl=@3`,
+        [this.config.get<string>('NOMINA_EMP_CODIGO', '003'), Number(this.config.get<string>('NOMINA_ID_REMUNE', '1')), anomes, correl],
+      );
+      if (r[0]) return r[0].tipo === 'GRATIFICACION' ? 'GRATIFICACION' : 'MENSUAL';
+    } catch (err) {
+      this.logger.warn(`No se pudo leer el tipo del periodo ${anomes}/${correl} en el ERP: ${(err as Error).message}`);
+    }
+    return filas.some((f) => /^GRATIF/i.test(this.txt(f.con_descri))) ? 'GRATIFICACION' : 'MENSUAL';
   }
 
   async getEmpresa() {
@@ -200,8 +250,8 @@ export class NominaService {
 
   private async leerDetalleLocal(anomes: string, correl: string): Promise<Fila[]> {
     return this.dataSource.query(
-      `SELECT id_traba, tra_nrodni, tra_apepat, tra_apemat, tra_nombre, ocu_descri, cc_descri,
-              tip_descri, Stip, Est_Emple, reg_descri, reg_fecins, tra_nroafp,
+      `SELECT id_concep, id_traba, tra_nrodni, tra_apepat, tra_apemat, tra_nombre, ocu_descri, cc_descri,
+              tip_descri, Stip, Est_Emple, reg_descri, reg_fecins, per_fecini, tra_nroafp,
               SdoBasico, SdoBasFam, DiaBasico, totDias, todDiasDMedi, totDiasFalta,
               totHoras, totHorasSob, totMinuto, totMinutoSob, rem_fecini, rem_fecfin, con_descri, Horas,
               Ingresos, Descuentos, Neto, emp_descri, emp_ruc, emp_dirfis, rem_descri
@@ -233,7 +283,7 @@ export class NominaService {
     if (!/^\d{8}$/.test(s)) return '';
     const meses = [
       'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
-      'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre',
+      'Julio', 'Agosto', 'Setiembre', 'Octubre', 'Noviembre', 'Diciembre',
     ];
     const d = Number(s.slice(6, 8));
     const m = Number(s.slice(4, 6));
@@ -246,26 +296,29 @@ export class NominaService {
     if (!/^\d{8}$/.test(s)) return '';
     const meses = [
       'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
-      'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre',
+      'Julio', 'Agosto', 'Setiembre', 'Octubre', 'Noviembre', 'Diciembre',
     ];
     return `${s.slice(6, 8)} ${meses[Number(s.slice(4, 6)) - 1] || ''} ${s.slice(0, 4)}`;
   }
 
-  private movimDe(f: Fila, concepto: string, diaBasico: number): string {
-    if (concepto === 'SUELDO BASICO' && diaBasico > 0) {
-      return `${Math.round(diaBasico)} DIAS`;
-    }
+  private movimDe(f: Fila, concepto: string, diasLaborados: number): string {
+    const sueldo = movimientoSueldoBasico(concepto, diasLaborados);
+    if (sueldo !== undefined) return sueldo;
     if (/INASISTENCIA|FALTA/i.test(concepto)) {
       return '';
     }
+    // REMUNERACIÓN VACACIONAL: vacaciones siempre son días, no horas.
+    if (/VACACIONAL|VACACION/i.test(concepto)) {
+      const dias = Math.floor(this.num(f.Horas));
+      return dias > 0 ? `${dias} DIAS` : '';
+    }
+    // JORNADA DIURNA y JORNADA NOCTURNA: horas
+    if (/JORNADA\s+(DIURNA|NOCTURNA)/i.test(concepto)) {
+      const horas = Math.floor(this.num(f.Horas));
+      return horas > 0 ? `${horas} HORAS` : '';
+    }
     const horas = this.num(f.Horas);
     if (horas > 0) {
-      // JORNADA DIURNA y JORNADA NOCTURNA: el campo Horas contiene días (no horas).
-      // Se muestra como "X DIAS" (entero, sin decimales).
-      if (/JORNADA\s+(DIURNA|NOCTURNA)/i.test(concepto)) {
-        return `${Math.floor(horas)} DIAS`;
-      }
-      // Resto de conceptos con horas: mostrar como entero sin decimales.
       return `${Math.floor(horas)} HORAS`;
     }
     return '';
@@ -278,7 +331,6 @@ export class NominaService {
     const aportesTrabajador: ConceptoItem[] = [];
     const aportes: ConceptoItem[] = [];
 
-    const diaBasico = this.num(f0.DiaBasico);
     const totDias = this.num(f0.totDias);
 
     for (const f of filas) {
@@ -286,7 +338,7 @@ export class NominaService {
       const ing = this.num(f.Ingresos);
       const desc = this.num(f.Descuentos);
       const neto = this.num(f.Neto);
-      const movim = this.movimDe(f, concepto, diaBasico);
+      const movim = this.movimDe(f, concepto, totDias);
       const stip = this.txt(f.Stip);
       const item = { concepto, monto: ing, movim };
       if (stip.startsWith('01') && ing > 0) {
@@ -327,7 +379,7 @@ export class NominaService {
       dni: this.txt(f0.tra_nrodni),
       trabajadorNombre: `${this.txt(f0.tra_apepat)} ${this.txt(f0.tra_apemat)} ${this.txt(f0.tra_nombre)}`.trim(),
       situacion: est === '0' ? 'ACTIVO' : est,
-      fIngreso: this.f8(f0.reg_fecins),
+      fIngreso: this.f8(f0.per_fecini),
       fCese: '',
       regimenPensionario: this.txt(f0.reg_descri),
       cuspp: this.txt(f0.tra_nroafp),
@@ -389,13 +441,18 @@ export class NominaService {
     };
   }
 
-  async importar(
+  async importar(anomes: string, correl: string, actor?: ActorAuditoria) {
+    return this.enSerie(() => this.importarPeriodo(anomes, correl, actor));
+  }
+
+  private async importarPeriodo(
     anomes: string,
     correl: string,
     actor?: ActorAuditoria,
   ) {
     const rows = await this.leerDetalleLocal(anomes, correl);
     const grupos = this.agrupar(rows);
+    const tipo = await this.tipoDelPeriodo(anomes, correl, rows);
 
     // Pre-cargar trabajadores existentes (evita una consulta por grupo)
     const trabajadoresExistentes = await this.workers.findAll();
@@ -424,6 +481,10 @@ export class NominaService {
           apellidoPaterno: this.txt(f0.tra_apepat),
           apellidoMaterno: this.txt(f0.tra_apemat),
           area: area || undefined,
+          // Quien solo aparece en una planilla (p. ej. un ex-trabajador de un
+          // periodo antiguo) no entra al panel Trabajadores: ese panel lo define
+          // "Sincronizar con el ERP", que activa al personal vigente.
+          activo: false,
         });
         porDni.set(dni, worker);
         trabajadoresCreados++;
@@ -432,7 +493,7 @@ export class NominaService {
       const boleta = await this.boletas.crearDesdeNomina(
         worker.id,
         anomes,
-        this.buildDetalle(filas),
+        { ...this.buildDetalle(filas), tipoDocumento: tipo, correl, fechaFinPeriodo: this.txt(f0.rem_fecfin) },
         actor,
       );
       if (boleta) {
@@ -487,16 +548,18 @@ export class NominaService {
     correl: string,
     actor?: ActorAuditoria,
   ) {
-    const sincronizado = await this.sincronizar(anomes, correl, actor);
-    const importado = await this.importar(anomes, correl, actor);
-    await this.auditoria.registrar({
-      usuario: actor?.usuario ?? null,
-      ip: actor?.ip ?? null,
-      userAgent: actor?.userAgent ?? null,
-      accion: 'generar_boletas',
-      entidad: 'nomina',
-      detalle: `Periodo ${anomes}/${correl}: ${importado.boletasGeneradas} boletas generadas`,
+    return this.enSerie(async () => {
+      const sincronizado = await this.sincronizarPeriodo(anomes, correl, actor);
+      const importado = await this.importarPeriodo(anomes, correl, actor);
+      await this.auditoria.registrar({
+        usuario: actor?.usuario ?? null,
+        ip: actor?.ip ?? null,
+        userAgent: actor?.userAgent ?? null,
+        accion: 'generar_boletas',
+        entidad: 'nomina',
+        detalle: `Periodo ${anomes}/${correl}: ${importado.boletasGeneradas} boletas generadas`,
+      });
+      return { ...importado, sincronizado };
     });
-    return { ...importado, sincronizado };
   }
 }

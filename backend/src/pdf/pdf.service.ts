@@ -13,6 +13,8 @@ import {
 } from 'pdf-lib';
 import { encryptPDF } from '@pdfsmaller/pdf-encrypt-lite';
 import { Boleta } from '../boletas/boleta.entity';
+import { TipoDocumento, semestreGratificacion, tipoDocumento, tipoDocumentoJson } from '../boletas/tipo-documento';
+import { normalizarDiasBoleta } from '../boletas/dias-boleta';
 
 interface DetalleItem {
   concepto: string;
@@ -21,6 +23,7 @@ interface DetalleItem {
 }
 
 interface Detalle {
+  tipoDocumento?: TipoDocumento;
   empresa?: string;
   ruc?: string;
   direccion?: string;
@@ -84,7 +87,8 @@ export class PdfService {
 
   nombreArchivo(boleta: Boleta): string {
     const nombre = boleta.trabajador.nombreCompleto;
-    return `${boleta.periodo} - ${this.sanitizar(nombre)}.pdf`;
+    const prefijo = tipoDocumentoJson(boleta.detalleJson) === 'GRATIFICACION' ? `${boleta.periodo} - GRATIFICACION` : boleta.periodo;
+    return `${prefijo} - ${this.sanitizar(nombre)}.pdf`;
   }
 
   sanitizar(texto: string): string {
@@ -96,9 +100,17 @@ export class PdfService {
     const mes = String(boleta.mes).padStart(2, '0');
     const carpeta = path.join(this.getCarpetaBase(), anio, mes);
     await fs.mkdir(carpeta, { recursive: true });
-    const ruta = path.join(carpeta, this.nombreArchivo(boleta));
-    await fs.writeFile(ruta, buffer);
-    return ruta;
+    const nombre = this.nombreArchivo(boleta);
+    const ruta = path.join(carpeta, nombre);
+    try {
+      await fs.writeFile(ruta, buffer, { flag: boleta.rutaPdf === ruta ? 'w' : 'wx' });
+      return ruta;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      const alternativa = path.join(carpeta, `${path.parse(nombre).name} - ${boleta.id}.pdf`);
+      await fs.writeFile(alternativa, buffer);
+      return alternativa;
+    }
   }
 
   async generarBoleta(
@@ -133,12 +145,15 @@ export class PdfService {
     this.dibujarJornada(ctx, detalle);
     this.dibujarSueldo(ctx, detalle);
     this.dibujarCentro(ctx, detalle);
-    this.dibujarPeriodo(ctx, detalle);
+    this.dibujarPeriodo(ctx, detalle, boleta.periodo);
     this.dibujarConceptos(ctx, detalle);
     this.dibujarTotales(ctx, detalle);
     this.dibujarAportes(ctx, detalle);
     await this.dibujarFirmas(ctx, boleta, detalle, firmaBase64);
     this.dibujarPie(doc, helvetica);
+    if (boleta.firmaPrueba) {
+      this.texto(ctx.page, ctx.bold, 9, X0, 47, 'FIRMA DE PRUEBA LOCAL - SIN REGISTRO EN BASE DE DATOS', rgb(0.7, 0.15, 0.15));
+    }
 
     return doc.save();
   }
@@ -170,7 +185,7 @@ export class PdfService {
 
   private parseDetalle(json: string): Detalle {
     try {
-      const d = JSON.parse(json);
+      const d = normalizarDiasBoleta(JSON.parse(json));
       const descuentos = (d?.descuentos ?? []).map(
         (x: { concepto?: string; monto: number; movim?: string }) => {
           // La inasistencia/falta no debe mostrar las horas en la columna MOVIM.
@@ -180,15 +195,9 @@ export class PdfService {
           return x;
         },
       );
-      let diasNL = Math.max(0, Number(d?.diasNL ?? 0));
-      // Si hay una inasistencia/falta registrada, los días no laborados deben reflejarla
-      const inasistencia = descuentos.find((x: { concepto?: string }) =>
-        /INASISTENCIA|FALTA/i.test(x?.concepto || ''),
-      );
-      if (diasNL === 0 && inasistencia) {
-        diasNL = 1;
-      }
+      const diasNL = Math.max(0, Number(d?.diasNL ?? 0));
       return {
+        tipoDocumento: tipoDocumento(d),
         empresa: d?.empresa,
         ruc: d?.ruc,
         direccion: d?.direccion,
@@ -213,7 +222,9 @@ export class PdfService {
         minutos: Number(d?.minutos ?? 0),
         minutosSob: Number(d?.minutosSob ?? 0),
         totHoras: Number(d?.totHoras ?? 0),
-        periodoPlanilla: d?.periodoPlanilla,
+        periodoPlanilla: typeof d?.periodoPlanilla === 'string'
+          ? d.periodoPlanilla.replace(/septiembre/gi, 'Setiembre')
+          : d?.periodoPlanilla,
         ingresos: d?.ingresos ?? [],
         descuentos,
         aportesTrabajador: d?.aportesTrabajador ?? [],
@@ -310,7 +321,7 @@ export class PdfService {
     this.texto(page, ctx.helvetica, 8, tx, 806, `R.U.C.: ${detalle.ruc || ''}`, NEGRO);
     this.texto(page, ctx.helvetica, 8, tx, 792, detalle.direccion || '', NEGRO);
 
-        const titulo = 'BOLETA DE PAGO';
+        const titulo = detalle.tipoDocumento === 'GRATIFICACION' ? 'BOLETA DE GRATIFICACIÓN' : 'BOLETA DE PAGO';
     const anchoTitulo = ctx.bold.widthOfTextAtSize(titulo, 15);
     this.texto(page, ctx.bold, 15, (595.28 - anchoTitulo) / 2, 764, titulo, NEGRO);
 
@@ -534,9 +545,18 @@ export class PdfService {
     ctx.y = vy - h2 - 4;
   }
 
-  private dibujarPeriodo(ctx: Ctx, detalle: Detalle) {
+  private dibujarPeriodo(ctx: Ctx, detalle: Detalle, periodo: string) {
     const top = ctx.y;
     const h = 17;
+    const semestre = detalle.tipoDocumento === 'GRATIFICACION' ? semestreGratificacion(periodo) : undefined;
+    if (semestre) {
+      this.caja(ctx, top, top - h, X0, X4, [130]);
+      this.texto(ctx.page, ctx.bold, 8, 46, this.centroY(top, h, 8), 'PLANILLA', NEGRO);
+      const size = this.ajustarFuente(ctx.bold, semestre, 400);
+      this.texto(ctx.page, ctx.bold, size, 138, this.centroY(top, h, size), semestre, NEGRO);
+      ctx.y = top - h - 5;
+      return;
+    }
     this.caja(ctx, top, top - h, X0, X4, [130]);
     this.texto(page(ctx), ctx.bold, 8, 46, this.centroY(top, h, 8), 'PLANILLA', NEGRO);
     let txt = detalle.periodoPlanilla || '';
@@ -555,7 +575,7 @@ export class PdfService {
       { titulo: '01 Ingresos', items: detalle.ingresos },
       { titulo: '02 Descuentos', items: detalle.descuentos },
       { titulo: '03 Aportes del Trabajador', items: detalle.aportesTrabajador || [] },
-    ];
+    ].filter((grupo) => detalle.tipoDocumento !== 'GRATIFICACION' || grupo.items.length > 0);
 
     const grupoH = 14;
     const itemH = 14;
@@ -618,7 +638,7 @@ export class PdfService {
     const top = ctx.y;
     const h = 16;
     this.caja(ctx, top, top - h, X0, X4);
-    this.texto(page, ctx.bold, 9, X0 + 6, this.centroY(top, h, 9), 'NETO A PAGAR', NEGRO);
+    this.texto(page, ctx.bold, 9, X0 + 6, this.centroY(top, h, 9), 'IMPORTE TOTAL', NEGRO);
     const sumaI = detalle.ingresos.reduce((s, i) => s + i.monto, 0);
     const sumaD =
       detalle.descuentos.reduce((s, d) => s + d.monto, 0) +
@@ -630,7 +650,7 @@ export class PdfService {
     const nh = 21;
     const ntop = top - h - 4;
     this.caja(ctx, ntop, ntop - nh, nx0, X4);
-    this.texto(page, ctx.bold, 10, nx0 + 8, this.centroY(ntop, nh, 10), 'IMPORTE NETO: S/.', NEGRO);
+    this.texto(page, ctx.bold, 10, nx0 + 8, this.centroY(ntop, nh, 10), 'TOTAL A PAGAR: S/.', NEGRO);
     this.textoDer(page, ctx.bold, 11, X4 - 8, this.centroY(ntop, nh, 11), this.numero(detalle.netoPagar), NEGRO);
 
     ctx.y = ntop - nh - 6;

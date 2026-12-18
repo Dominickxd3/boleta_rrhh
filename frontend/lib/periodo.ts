@@ -81,17 +81,26 @@ export function esPeriodoFuturo(
  * 1. Prioriza el período persistido en sessionStorage si existe y es válido.
  * 2. Si no hay nada guardado (primera vez que entra), prioriza por defecto el último período cerrado.
  */
-export function getPeriodoPersistido(): PeriodoSeleccion {
+export function getPeriodoPersistido(tipo: 'MENSUAL' | 'GRATIFICACION' = 'MENSUAL'): PeriodoSeleccion {
+  const sufijo = tipo === 'GRATIFICACION' ? '_gratificacion' : '';
   if (typeof window !== "undefined") {
     try {
-      const anio = sessionStorage.getItem(STORAGE_KEY_ANIO);
-      const mes = sessionStorage.getItem(STORAGE_KEY_MES);
+      const anio = sessionStorage.getItem(STORAGE_KEY_ANIO + sufijo);
+      const mes = sessionStorage.getItem(STORAGE_KEY_MES + sufijo);
       if (anio && mes && /^\d{4}$/.test(anio) && /^(0[1-9]|1[0-2])$/.test(mes)) {
+        // La gratificación solo existe en julio y diciembre: un mes viejo guardado
+        // se lleva al semestre que le corresponde.
+        if (tipo === 'GRATIFICACION') return { anio, mes: Number(mes) <= 7 ? '07' : '12' };
         return { anio, mes };
       }
     } catch {
       /* sessionStorage bloqueado o no disponible */
     }
+  }
+  if (tipo === 'GRATIFICACION') {
+    const hoy = new Date();
+    const mes = hoy.getMonth() + 1;
+    return { anio: String(hoy.getFullYear() - (mes < 7 ? 1 : 0)), mes: mes >= 7 && mes < 12 ? '07' : '12' };
   }
   return getUltimoPeriodoCerrado();
 }
@@ -99,11 +108,12 @@ export function getPeriodoPersistido(): PeriodoSeleccion {
 /**
  * Guarda en sessionStorage el período seleccionado por el usuario.
  */
-export function guardarPeriodoPersistido(anio: string, mes: string): void {
+export function guardarPeriodoPersistido(anio: string, mes: string, tipo: 'MENSUAL' | 'GRATIFICACION' = 'MENSUAL'): void {
+  const sufijo = tipo === 'GRATIFICACION' ? '_gratificacion' : '';
   if (typeof window === "undefined") return;
   try {
-    sessionStorage.setItem(STORAGE_KEY_ANIO, anio);
-    sessionStorage.setItem(STORAGE_KEY_MES, mes);
+    sessionStorage.setItem(STORAGE_KEY_ANIO + sufijo, anio);
+    sessionStorage.setItem(STORAGE_KEY_MES + sufijo, mes);
   } catch {
     /* noop */
   }

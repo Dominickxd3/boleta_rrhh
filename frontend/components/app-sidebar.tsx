@@ -4,13 +4,18 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  ChevronDown,
   ChevronsUpDown,
+  ClipboardList,
   FileText,
+  FolderOpen,
+  Gift,
   Home,
   LogOut,
   RefreshCcw,
   Settings,
   Users,
+  type LucideIcon,
 } from "lucide-react";
 import {
   clearToken,
@@ -41,14 +46,16 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarRail,
+  SidebarSeparator,
+  useSidebar,
 } from "@/components/ui/sidebar";
 import { useIsMobile } from "@/hooks/use-mobile";
 
-const items = [
-  { title: "Inicio", url: "/panel", icon: Home },
-  { title: "Trabajadores", url: "/panel/trabajadores", icon: Users },
-  { title: "Boletas", url: "/panel/boletas", icon: FileText },
-  { title: "Configuración", url: "/panel/configuracion", icon: Settings },
+type Item = { title: string; url: string; icon: LucideIcon };
+
+const DOCUMENTOS: Item[] = [
+  { title: "Boletas de pago", url: "/panel/boletas", icon: FileText },
+  { title: "Gratificación", url: "/panel/gratificacion", icon: Gift },
 ];
 
 const ROLES: Record<string, string> = {
@@ -56,27 +63,35 @@ const ROLES: Record<string, string> = {
   rrhh: "Recursos Humanos",
 };
 
+// Ítem activo en negro, como el resto de la identidad del panel.
+const ESTILO_ITEM =
+  "h-9 gap-3 rounded-lg text-[14px] [&_svg]:size-[18px] data-active:bg-sidebar-primary data-active:font-semibold data-active:text-sidebar-primary-foreground data-active:hover:bg-sidebar-primary data-active:hover:text-sidebar-primary-foreground group-data-[collapsible=icon]:size-10! group-data-[collapsible=icon]:p-2.5! group-data-[collapsible=icon]:[&_svg]:size-5";
+
 function etiquetaRol(rol: string): string {
   if (ROLES[rol]) return ROLES[rol];
   if (!rol) return "Usuario";
   return rol.charAt(0).toUpperCase() + rol.slice(1);
 }
 
+function iniciales(nombre: string): string {
+  const partes = nombre.trim().split(/[\s,]+/).filter(Boolean);
+  return ((partes[0]?.[0] ?? "U") + (partes[1]?.[0] ?? "")).toUpperCase();
+}
+
 function Avatar({ usuario }: { usuario: { nombre: string; avatarUrl?: string } }) {
-  const inicial = (usuario.nombre || "U").trim().charAt(0).toUpperCase();
   if (usuario.avatarUrl) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
       <img
         src={usuario.avatarUrl}
         alt={usuario.nombre}
-        className="size-8 shrink-0 rounded-full object-cover ring-1 ring-sidebar-ring"
+        className="size-8 shrink-0 rounded-full object-cover"
       />
     );
   }
   return (
-    <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-semibold text-primary-foreground">
-      {inicial}
+    <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-sidebar-primary text-xs font-semibold text-sidebar-primary-foreground">
+      {iniciales(usuario.nombre || "Usuario")}
     </div>
   );
 }
@@ -85,11 +100,16 @@ export function AppSidebar() {
   const pathname = usePathname();
   const router = useRouter();
   const isMobile = useIsMobile();
+  const { toggleSidebar, state } = useSidebar();
   const [usuario, setUsuario] = useState<Usuario | null>(null);
+  const [docsAbierto, setDocsAbierto] = useState(true);
 
   useEffect(() => {
     setUsuario(getUsuario());
   }, []);
+
+  const esActivo = (url: string) =>
+    pathname === url || (url !== "/panel" && pathname.startsWith(url));
 
   const salir = async () => {
     const conf = await Swal.fire({
@@ -124,86 +144,115 @@ export function AppSidebar() {
     router.replace("/login");
   };
 
+  const enlace = (item: Item, sub = false) => (
+    <SidebarMenuItem key={item.url}>
+      <SidebarMenuButton
+        render={<Link href={item.url} />}
+        isActive={esActivo(item.url)}
+        tooltip={item.title}
+        className={`${ESTILO_ITEM} ${
+          sub
+            ? "pl-9 group-data-[collapsible=icon]:bg-sidebar-accent group-data-[collapsible=icon]:data-active:bg-sidebar-primary"
+            : ""
+        }`}
+      >
+        <item.icon />
+        <span>{item.title}</span>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  );
+
+  const nombre = usuario?.nombre || "Usuario";
+
   return (
     <Sidebar collapsible="icon">
-      <SidebarHeader>
-        <SidebarMenu>
+      <SidebarHeader className="pt-4">
+        <SidebarMenu className="group-data-[collapsible=icon]:items-center">
           <SidebarMenuItem>
             <SidebarMenuButton
               size="lg"
-              className="h-auto flex-col items-center gap-2 py-3 group-data-[collapsible=icon]:h-10 group-data-[collapsible=icon]:justify-center"
+              onClick={toggleSidebar}
+              aria-label={state === "expanded" ? "Contraer menú" : "Expandir menú"}
+              tooltip="Expandir menú"
+              className="h-12 cursor-pointer gap-3 hover:bg-transparent active:bg-transparent group-data-[collapsible=icon]:size-10! group-data-[collapsible=icon]:p-0!"
             >
-              <div className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white shadow-sm">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src="/logo_gp.png"
-                  alt="Logo"
-                  className="h-full w-full object-contain"
-                />
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/logo_gp_icono.png"
+                alt="Grupo Pecuario"
+                className="size-10 shrink-0 object-contain"
+              />
+              <div className="flex min-w-0 flex-col leading-tight group-data-[collapsible=icon]:hidden">
+                <span className="truncate text-[15px] font-bold text-sidebar-foreground">
+                  Boletas RRHH
+                </span>
+                <span className="truncate text-xs text-muted-foreground">
+                  Grupo Pecuario
+                </span>
               </div>
-              <span className="text-center text-[15px] font-bold leading-tight text-sidebar-foreground group-data-[collapsible=icon]:hidden">
-                BoletasGP
-              </span>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
 
+      <SidebarSeparator className="hidden group-data-[collapsible=icon]:block" />
+
       <SidebarContent>
         <SidebarGroup>
-          <SidebarGroupLabel className="text-sm">General</SidebarGroupLabel>
+          <SidebarGroupLabel className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Espacio de trabajo
+          </SidebarGroupLabel>
           <SidebarGroupContent>
-            <SidebarMenu>
-              {items.map((item) => {
-                const activo =
-                  pathname === item.url ||
-                  (item.url !== "/panel" && pathname.startsWith(item.url));
-                return (
-                  <SidebarMenuItem key={item.url}>
-                    <SidebarMenuButton
-                      render={<Link href={item.url} />}
-                      isActive={activo}
-                      tooltip={item.title}
-                      className="text-lg"
-                    >
-                      <item.icon className="size-6" />
-                      <span>{item.title}</span>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                );
-              })}
+            <SidebarMenu className="gap-1 group-data-[collapsible=icon]:items-center">
+              {enlace({ title: "Inicio", url: "/panel", icon: Home })}
+              {enlace({ title: "Trabajadores", url: "/panel/trabajadores", icon: Users })}
+
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  onClick={() => setDocsAbierto((v) => !v)}
+                  aria-expanded={docsAbierto}
+                  tooltip="Documentos"
+                  className={`${ESTILO_ITEM} font-medium`}
+                >
+                  <FolderOpen />
+                  <span>Documentos</span>
+                  <ChevronDown
+                    className={`ml-auto size-4! transition-transform group-data-[collapsible=icon]:hidden ${
+                      docsAbierto ? "" : "-rotate-90"
+                    }`}
+                  />
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              {docsAbierto && DOCUMENTOS.map((d) => enlace(d, true))}
+
+              {enlace({ title: "Configuración", url: "/panel/configuracion", icon: Settings })}
+              {usuario?.rol === "admin" &&
+                enlace({ title: "Auditoría de firmas", url: "/panel/auditoria", icon: ClipboardList })}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
 
-      <SidebarFooter>
-        <SidebarMenu>
+      <SidebarFooter className="border-t border-sidebar-border">
+        <SidebarMenu className="group-data-[collapsible=icon]:items-center">
           <SidebarMenuItem>
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={
                   <SidebarMenuButton
                     size="lg"
-                    className="h-14 group-data-[collapsible=icon]:h-10"
+                    className="h-14 gap-3 group-data-[collapsible=icon]:size-10! group-data-[collapsible=icon]:p-0.5!"
                   />
                 }
               >
-                <Avatar
-                  usuario={{
-                    nombre: usuario?.nombre || "Usuario",
-                    avatarUrl: usuario?.avatarUrl,
-                  }}
-                />
-                <div className="flex flex-col gap-0.5 leading-none text-left group-data-[collapsible=icon]:hidden">
-                  <span className="max-w-36 truncate text-base font-semibold">
-                    {usuario?.nombre || "Usuario"}
-                  </span>
-                  <span className="max-w-36 truncate text-sm text-muted-foreground">
+                <Avatar usuario={{ nombre, avatarUrl: usuario?.avatarUrl }} />
+                <div className="flex min-w-0 flex-col gap-0.5 text-left leading-tight group-data-[collapsible=icon]:hidden">
+                  <span className="truncate text-sm font-semibold">{nombre}</span>
+                  <span className="truncate text-xs text-muted-foreground">
                     {etiquetaRol(usuario?.rol || "")}
                   </span>
                 </div>
-                <ChevronsUpDown className="ml-auto size-4 group-data-[collapsible=icon]:hidden" />
+                <ChevronsUpDown className="ml-auto size-4 text-muted-foreground group-data-[collapsible=icon]:hidden" />
               </DropdownMenuTrigger>
               <DropdownMenuContent
                 align="start"
@@ -213,9 +262,7 @@ export function AppSidebar() {
               >
                 <DropdownMenuGroup>
                   <DropdownMenuLabel className="flex flex-col gap-1">
-                    <span className="text-sm font-semibold">
-                      {usuario?.nombre || "Usuario"}
-                    </span>
+                    <span className="text-sm font-semibold">{nombre}</span>
                     <span className="text-xs text-muted-foreground">
                       @{usuario?.username || "usuario"} ·{" "}
                       {etiquetaRol(usuario?.rol || "")}

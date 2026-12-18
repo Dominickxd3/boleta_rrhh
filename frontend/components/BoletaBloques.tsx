@@ -19,6 +19,8 @@ type Props = {
   canUndo: boolean;
   readOnly?: boolean;
   firmaUrl?: string | null;
+  /** Ruta API de la firma del representante validada por el enlace, p. ej. /firma/ver/<token>/representante */
+  representantePath: string;
   onFirmaChange: (dataUrl: string | null) => void;
   onHistoryChange?: (state: { canUndo: boolean; canRedo: boolean }) => void;
   onUndo: () => void;
@@ -38,6 +40,7 @@ const BoletaBloques = forwardRef<InlineSignatureHandle, Props>(
       canUndo,
       readOnly = false,
       firmaUrl = null,
+      representantePath,
       onFirmaChange,
       onHistoryChange,
       onUndo,
@@ -49,7 +52,7 @@ const BoletaBloques = forwardRef<InlineSignatureHandle, Props>(
 
     useEffect(() => {
       let activo = true;
-      fetch(`${API_URL}/settings/representante-firma`, { cache: "no-store" })
+      fetch(`${API_URL}${representantePath}`, { cache: "no-store" })
         .then((r) => (r.ok ? r.blob() : null))
         .then((b) => {
           if (activo && b) setRepUrl(URL.createObjectURL(b));
@@ -60,7 +63,7 @@ const BoletaBloques = forwardRef<InlineSignatureHandle, Props>(
       return () => {
         activo = false;
       };
-    }, []);
+    }, [representantePath]);
 
     return (
       <div className="space-y-3">

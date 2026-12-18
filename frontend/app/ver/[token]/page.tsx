@@ -16,6 +16,7 @@ interface InfoVer {
   anio: number;
   mes: number;
   fechaFirmado: string | null;
+  pruebaLocal?: boolean;
   detalle: Detalle;
   firma: string | null;
   urlPdf: string;
@@ -53,7 +54,7 @@ export default function VerDocumentoPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `boleta-${info.periodo}-${info.trabajador}.pdf`;
+      a.download = `${info.detalle.tipoDocumento === 'GRATIFICACION' ? 'gratificacion' : 'boleta'}-${info.periodo}-${info.trabajador}.pdf`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -87,7 +88,7 @@ export default function VerDocumentoPage() {
       <div className="max-w-4xl mx-auto space-y-4">
         <div className="bg-white rounded-xl shadow p-5 flex flex-wrap items-center gap-4">
           <div className="flex-1 min-w-[200px]">
-            <h1 className="font-bold text-lg">Documento firmado</h1>
+            <h1 className="font-bold text-lg">{info.pruebaLocal ? 'Documento firmado de prueba' : info.detalle.tipoDocumento === 'GRATIFICACION' ? 'Gratificación firmada' : 'Documento firmado'}</h1>
             <p className="text-sm text-gray-500">
               {info.trabajador} — periodo {info.periodo}
             </p>
@@ -108,6 +109,7 @@ export default function VerDocumentoPage() {
           <BoletaBloques
             readOnly
             firmaUrl={info.firma}
+            representantePath={`/firma/ver/${token}/representante`}
             detalle={info.detalle}
             trabajador={info.trabajador}
             dni={info.dni}

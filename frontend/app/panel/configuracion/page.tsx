@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ImagePlus, Save, Trash2, UploadCloud } from "lucide-react";
-import { apiFetch, API_URL } from "@/lib/api";
+import { apiFetch, API_URL, getToken, getUsuario } from "@/lib/api";
 
 export default function ConfiguracionPage() {
   const [imagen, setImagen] = useState<string | null>(null);
@@ -11,11 +11,14 @@ export default function ConfiguracionPage() {
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const [esAdmin] = useState(() => getUsuario()?.rol === "admin");
 
   const cargar = useCallback(async () => {
     try {
+      const token = getToken();
       const res = await fetch(`${API_URL}/settings/representante-firma`, {
         cache: "no-store",
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
       });
       if (res.ok) {
         const blob = await res.blob();
@@ -115,7 +118,7 @@ export default function ConfiguracionPage() {
               No hay firma cargada
             </div>
           )}
-          {prev && (
+          {prev && esAdmin && (
             <button
               type="button"
               onClick={eliminar}
@@ -127,6 +130,7 @@ export default function ConfiguracionPage() {
           )}
         </div>
 
+        {esAdmin ? (
         <div className="rounded-xl border bg-white p-6 shadow-sm">
           <h2 className="mb-3 text-sm font-semibold">Subir nueva firma</h2>
           <label
@@ -161,6 +165,11 @@ export default function ConfiguracionPage() {
             </button>
           )}
         </div>
+        ) : (
+          <div className="rounded-xl border bg-white p-6 text-sm text-muted-foreground shadow-sm">
+            Solo un administrador puede cambiar o eliminar la firma del representante.
+          </div>
+        )}
       </div>
 
       <div className="rounded-xl border bg-white p-6 shadow-sm">

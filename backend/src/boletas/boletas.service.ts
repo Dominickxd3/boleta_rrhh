@@ -12,6 +12,9 @@ import { AuditoriaService, type ActorAuditoria } from '../auditoria/auditoria.se
 import { EventBusService } from '../events/event-bus.service';
 import { Boleta } from './boleta.entity';
 import { CreateBoletaDto } from './dto/create-boleta.dto';
+import { normalizarDiasBoleta } from './dias-boleta';
+import { cierreGratificacion, condicionGratificacion, semestreGratificacion, tipoDocumento, tipoDocumentoJson } from './tipo-documento';
+import { tokenPanel } from './link-panel';
 
 interface CachéPorArea {
   data: PorAreaData;
@@ -59,6 +62,7 @@ export class BoletasService implements OnModuleInit {
   // para que el estado FIRMADA se refleje al instante (~ms).
   private cachéPorArea = new Map<string, CachéPorArea>();
   private readonly TTL_POR_AREA = 15_000;
+  private readonly firmasPrueba = new Map<number, { fechaFirmado: Date; firmaPng: string; anio: number; mes: number }>();
 
   constructor(
     @InjectRepository(Boleta) private readonly repo: Repository<Boleta>,
@@ -80,6 +84,21 @@ export class BoletasService implements OnModuleInit {
     });
   }
 
+  aplicarFirmaPrueba(boleta: Boleta): Boleta {
+    if (process.env.LOCAL_READ_ONLY !== 'true' || boleta.estado === 'FIRMADA') return boleta;
+    const firma = this.firmasPrueba.get(boleta.id);
+    return firma ? { ...boleta, estado: 'FIRMADA', fechaFirmado: firma.fechaFirmado, firmaPng: firma.firmaPng, firmaPrueba: true } : boleta;
+  }
+
+  registrarFirmaPrueba(boleta: Boleta, firma: string): Boleta {
+    if (process.env.LOCAL_READ_ONLY !== 'true') throw new BadRequestException('La firma de prueba solo está disponible en local');
+    if (boleta.estado === 'FIRMADA' || this.firmasPrueba.has(boleta.id)) throw new BadRequestException('Esta boleta ya fue firmada');
+    const fechaFirmado = new Date();
+    this.firmasPrueba.set(boleta.id, { fechaFirmado, firmaPng: firma.replace(/^data:image\/png;base64,/, ''), anio: boleta.anio, mes: boleta.mes });
+    this.events.emit('boleta.firmada', { boletaId: boleta.id, periodo: boleta.periodo, anio: boleta.anio, mes: boleta.mes, fechaFirmado });
+    return this.aplicarFirmaPrueba(boleta);
+  }
+
   /** Marca como FIRMADA una boleta en la caché y recalcula los conteos, sin consultar la BD. */
   private actualizarCachePorFirma(boletaId: number) {
     const ahora = Date.now();
@@ -93,6 +112,7 @@ export class BoletasService implements OnModuleInit {
         const item = area.boletas.find((b) => b.id === boletaId);
         if (item && item.estado !== 'FIRMADA') {
           item.estado = 'FIRMADA';
+          if (process.env.LOCAL_READ_ONLY === 'true' && this.firmasPrueba.has(boletaId)) item.firmaPrueba = true;
           cambiado = true;
         }
       }
@@ -132,8 +152,17 @@ export class BoletasService implements OnModuleInit {
     id: number,
     actor?: ActorAuditoria,
   ) {
-    const boleta = await this.repo.findOne({ where: { id } });
-    if (!boleta) throw new NotFoundException('Boleta no encontrada');
+    const fila = await this.repo.findOne({ where: { id } });
+    if (!fila) throw new NotFoundException('Boleta no encontrada');
+    const boleta = this.aplicarFirmaPrueba(fila);
+    if (boleta.estado === 'FIRMADA') throw new BadRequestException('La boleta ya fue firmada');
+    if (!boleta.tokenVer) {
+      if (process.env.LOCAL_READ_ONLY === 'true') {
+        throw new BadRequestException('Esta boleta necesita un token de verificación antes de generar su enlace.');
+      }
+      boleta.tokenVer = this.generarToken();
+      await this.repo.save(boleta);
+    }
     await this.auditar(
       'copiar_link',
       'boleta',
@@ -141,7 +170,7 @@ export class BoletasService implements OnModuleInit {
       actor,
       `Se copió el link de firma (boleta ${boleta.periodo})`,
     );
-    return { ok: true };
+    return { ok: true, urlFirma: `${this.frontUrl()}/firmar/${tokenPanel(boleta.id, boleta.tokenVer)}` };
   }
 
   private frontUrl(): string {
@@ -163,9 +192,11 @@ export class BoletasService implements OnModuleInit {
   }
 
   private conUrls(boleta: Boleta) {
+    boleta = this.aplicarFirmaPrueba(boleta);
     const { firmaPng: _firmaPng, detalleJson: _detalleJson, ...resto } = boleta;
     return {
       ...resto,
+      tipo: tipoDocumentoJson(boleta.detalleJson),
       detalle: this.leerDetalle(boleta),
       urlFirma: boleta.tokenFirma
         ? `${this.frontUrl()}/firmar/${boleta.tokenFirma}`
@@ -187,12 +218,9 @@ export class BoletasService implements OnModuleInit {
     const anio = Number(periodo.slice(0, 4));
     const mes = Number(periodo.slice(4, 6));
 
-    const duplicada = await this.repo.findOne({
-      where: {
-        trabajadorId: dto.trabajadorId,
-        periodo,
-      },
-    });
+    const duplicada = (await this.repo.find({
+      where: { trabajadorId: dto.trabajadorId, periodo },
+    })).find((b) => tipoDocumentoJson(b.detalleJson) === tipoDocumento(dto.detalle));
     if (duplicada) {
       throw new Error('Ya existe una boleta para este trabajador y periodo');
     }
@@ -230,10 +258,14 @@ export class BoletasService implements OnModuleInit {
     const anio = Number(periodo.slice(0, 4));
     const mes = Number(periodo.slice(4, 6));
 
-    const existente = await this.repo.findOne({
+    this.cachéPorArea.clear();
+    const tipo = tipoDocumento(detalle);
+    const existente = (await this.repo.find({
       where: { trabajadorId, periodo },
-    });
+    })).find((b) => tipoDocumentoJson(b.detalleJson) === tipo);
     if (existente) {
+      // Un documento firmado conserva el contenido que el trabajador firmó.
+      if (existente.estado === 'FIRMADA') return null;
       const nuevoJson = JSON.stringify(detalle);
       if (existente.detalleJson !== nuevoJson) {
         existente.detalleJson = nuevoJson;
@@ -296,10 +328,11 @@ export class BoletasService implements OnModuleInit {
     const contar = (estado: string) =>
       Number(rows.find((r) => r.estado === estado)?.n ?? 0);
 
+    const pruebas = process.env.LOCAL_READ_ONLY === 'true' ? [...this.firmasPrueba.values()].filter((f) => (!query.anio || f.anio === Number(query.anio)) && (!query.mes || f.mes === Number(query.mes))).length : 0;
     return {
       total: rows.reduce((sum, r) => sum + Number(r.n), 0),
-      firmadas: contar('FIRMADA'),
-      pendientes: contar('PENDIENTE'),
+      firmadas: contar('FIRMADA') + pruebas,
+      pendientes: contar('PENDIENTE') - pruebas,
     };
   }
 
@@ -348,27 +381,23 @@ export class BoletasService implements OnModuleInit {
     }[] = [];
 
     for (const b of boletas) {
-      eventos.push({
-        tipo: 'generacion',
-        titulo: 'Boleta generada',
-        detalle: `${b.trabajador.nombreCompleto} · Periodo ${b.periodo}`,
-        fecha: b.creadoEn,
-        boletaId: b.id,
-      });
+      // La actividad distingue gratificaciones de boletas de pago.
+      const esGrat = tipoDocumentoJson(b.detalleJson) === 'GRATIFICACION';
+      const doc = esGrat ? 'Gratificación' : 'Boleta';
+      const mes = b.periodo.slice(4, 6);
+      const cuando = esGrat
+        ? `${mes === '07' ? 'Fiestas Patrias' : 'Navidad'} ${b.periodo.slice(0, 4)}`
+        : `Periodo ${b.periodo}`;
+      const detalle = `${b.trabajador.nombreCompleto} · ${cuando}`;
+      eventos.push({ tipo: 'generacion', titulo: `${doc} generada`, detalle, fecha: b.creadoEn, boletaId: b.id });
       if (b.fechaFirmado) {
-        eventos.push({
-          tipo: 'firma',
-          titulo: 'Boleta firmada',
-          detalle: `${b.trabajador.nombreCompleto} · Periodo ${b.periodo}`,
-          fecha: b.fechaFirmado,
-          boletaId: b.id,
-        });
+        eventos.push({ tipo: 'firma', titulo: `${doc} firmada`, detalle, fecha: b.fechaFirmado, boletaId: b.id });
       }
       if (b.fechaEmail) {
         eventos.push({
           tipo: 'correo',
-          titulo: 'Correo de firma enviado',
-          detalle: `${b.trabajador.nombreCompleto} · Periodo ${b.periodo}`,
+          titulo: esGrat ? 'Correo de gratificación enviado' : 'Correo de firma enviado',
+          detalle,
           fecha: b.fechaEmail,
           boletaId: b.id,
         });
@@ -379,8 +408,15 @@ export class BoletasService implements OnModuleInit {
     return eventos.slice(0, limite);
   }
 
-  async porArea(query: { anio?: string; mes?: string; soloPendientes?: string }) {
-    const clave = `${query.anio ?? ''}-${query.mes ?? ''}-${query.soloPendientes ?? ''}`;
+  /** Con soloConteos=1 devuelve los totales por área sin la lista de boletas (para el Inicio). */
+  async porArea(query: { anio?: string; mes?: string; soloPendientes?: string; tipo?: string; soloConteos?: string }) {
+    const data = await this.porAreaCompleto(query);
+    if (query.soloConteos !== '1') return data;
+    return { ...data, areas: data.areas.map((a) => ({ ...a, boletas: [] })) };
+  }
+
+  private async porAreaCompleto(query: { anio?: string; mes?: string; soloPendientes?: string; tipo?: string }) {
+    const clave = `${query.anio ?? ''}-${query.mes ?? ''}-${query.soloPendientes ?? ''}-${query.tipo ?? ''}`;
     const ahora = Date.now();
     const cache = this.cachéPorArea.get(clave);
     if (cache && cache.expira > ahora) {
@@ -411,6 +447,7 @@ export class BoletasService implements OnModuleInit {
 
     if (query.anio) qb.andWhere('b.anio = :anio', { anio: Number(query.anio) });
     if (query.mes) qb.andWhere('b.mes = :mes', { mes: Number(query.mes) });
+    if (query.tipo) qb.andWhere(query.tipo === 'GRATIFICACION' ? condicionGratificacion : `NOT (${condicionGratificacion})`);
     if (query.soloPendientes === '1') {
       qb.andWhere('b.emailEnviado = :enviado', { enviado: false });
     }
@@ -443,7 +480,8 @@ export class BoletasService implements OnModuleInit {
       periodo: r.periodo,
       anio: r.anio,
       mes: r.mes,
-      estado: r.estado,
+      estado: process.env.LOCAL_READ_ONLY === 'true' && this.firmasPrueba.has(r.id) ? 'FIRMADA' : r.estado,
+      firmaPrueba: process.env.LOCAL_READ_ONLY === 'true' && this.firmasPrueba.has(r.id),
       emailEnviado: !!r.emailEnviado,
       tokenFirma: r.tokenFirma,
       tokenVer: r.tokenVer,
@@ -476,6 +514,7 @@ export class BoletasService implements OnModuleInit {
         sinCorreo: lista.filter((x) => !x.emailEnviado).length,
         boletas: lista,
       }))
+      .sort((a, b) => a.area.localeCompare(b.area, 'es'));
     const hoy = new Date();
     const hoyAnio = hoy.getFullYear();
     const hoyMes = hoy.getMonth() + 1;
@@ -583,6 +622,27 @@ export class BoletasService implements OnModuleInit {
     return { ...this.conUrls(guardada), revertida: true };
   }
 
+  /**
+   * Regla del envío masivo: se saltan boletas cuyo periodo no ha cerrado
+   * (gratificación: hasta su fecha de cierre). Devuelve el motivo o null.
+   */
+  private motivoPeriodoBloqueado(b: Boleta, hoy = new Date()): string | null {
+    const hoyAnio = hoy.getFullYear();
+    const hoyMes = hoy.getMonth() + 1;
+    const fechaHoy = `${hoyAnio}${String(hoyMes).padStart(2, '0')}${String(hoy.getDate()).padStart(2, '0')}`;
+    const cierre =
+      tipoDocumentoJson(b.detalleJson) === 'GRATIFICACION'
+        ? cierreGratificacion(b.detalleJson)
+        : undefined;
+    const cerrado = cierre
+      ? cierre < fechaHoy
+      : b.anio < hoyAnio || (b.anio === hoyAnio && b.mes < hoyMes);
+    if (cerrado) return null;
+    return b.anio === hoyAnio && b.mes === hoyMes
+      ? `El período ${b.periodo} está en curso. El envío masivo está bloqueado hasta que finalice el mes.`
+      : `El período ${b.periodo} aún no ha cerrado. El envío masivo está bloqueado.`;
+  }
+
   async enviarCorreo(
     id: number,
     actor?: ActorAuditoria,
@@ -594,6 +654,7 @@ export class BoletasService implements OnModuleInit {
     });
     if (!boleta) throw new NotFoundException('Boleta no encontrada');
 
+    // El envío individual está permitido también en el periodo en curso (c99746e).
     const email = (boleta.trabajador.email || '').trim();
     if (!email) {
       throw new BadRequestException(
@@ -621,7 +682,9 @@ export class BoletasService implements OnModuleInit {
       await this.mail.enviarBoleta({
         destinatario: email,
         nombreTrabajador: boleta.trabajador.nombreCompleto,
+        nombres: boleta.trabajador.nombres,
         periodo: boleta.periodo,
+        tipo: tipoDocumentoJson(boleta.detalleJson),
         urlFirma: conUrl.urlFirma,
       });
     } catch (err) {
@@ -661,22 +724,22 @@ export class BoletasService implements OnModuleInit {
       throw new NotFoundException('No se encontraron las boletas solicitadas');
     }
 
-    // Regla de negocio: El período actual permanece bloqueado para el envío masivo hasta que finalice el mes.
-    const hoy = new Date();
-    const hoyAnio = hoy.getFullYear();
-    const hoyMes = hoy.getMonth() + 1;
-
+    // Las boletas de periodos no cerrados se saltan y se informan; el resto del lote se envía.
+    const bloqueadasDetalle: { nombre: string; periodo: string; motivo: string }[] = [];
+    const idsBloqueados = new Set<number>();
     for (const b of boletasAEnviar) {
-      const esPeriodoCerrado =
-        b.anio < hoyAnio || (b.anio === hoyAnio && b.mes < hoyMes);
-
-      if (!esPeriodoCerrado) {
-        const esEnCurso = b.anio === hoyAnio && b.mes === hoyMes;
-        const msg = esEnCurso
-          ? `El período actual (${b.periodo}) está en curso. El envío masivo está bloqueado hasta que finalice el mes.`
-          : `El período (${b.periodo}) no está cerrado. El envío masivo está bloqueado.`;
-        throw new BadRequestException(msg);
+      const motivo = this.motivoPeriodoBloqueado(b);
+      if (motivo) {
+        idsBloqueados.add(b.id);
+        bloqueadasDetalle.push({
+          nombre: b.trabajador.nombreCompleto,
+          periodo: b.periodo,
+          motivo,
+        });
       }
+    }
+    if (idsBloqueados.size === boletasAEnviar.length) {
+      throw new BadRequestException(bloqueadasDetalle[0].motivo);
     }
 
     this.cachéPorArea.clear();
@@ -696,6 +759,7 @@ export class BoletasService implements OnModuleInit {
     const boletaMap = new Map(boletasAEnviar.map((b) => [b.id, b]));
 
     for (const id of ids) {
+      if (idsBloqueados.has(id)) continue;
       if (this.mail.restantesHoy() <= 0) {
         topeAlcanzado = true;
         break;
@@ -733,7 +797,9 @@ export class BoletasService implements OnModuleInit {
         await this.mail.enviarBoleta({
           destinatario: email,
           nombreTrabajador: boleta.trabajador.nombreCompleto,
+          nombres: boleta.trabajador.nombres,
           periodo: boleta.periodo,
+          tipo: tipoDocumentoJson(boleta.detalleJson),
           urlFirma: conUrl.urlFirma,
         });
         boleta.emailEnviado = true;
@@ -765,6 +831,7 @@ export class BoletasService implements OnModuleInit {
         sinEmail,
         yaEnviados,
         errores,
+        bloqueadas: bloqueadasDetalle.length,
         topeAlcanzado,
         usadosHoy: estadoCorreo.usadosHoy,
         restantesHoy: estadoCorreo.restantesHoy,
@@ -779,6 +846,8 @@ export class BoletasService implements OnModuleInit {
       errores,
       sinEmailDetalle,
       erroresDetalle,
+      bloqueadas: bloqueadasDetalle.length,
+      bloqueadasDetalle,
       topeAlcanzado,
       duracionSeg,
       usadosHoy: estadoCorreo.usadosHoy,
@@ -798,7 +867,7 @@ export class BoletasService implements OnModuleInit {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  async exportarCsv(query: { anio?: string; mes?: string; soloPendientes?: string }) {
+  async exportarCsv(query: { anio?: string; mes?: string; soloPendientes?: string; tipo?: string }) {
     const qb = this.repo
       .createQueryBuilder('b')
       .leftJoinAndSelect('b.trabajador', 't')
@@ -808,6 +877,7 @@ export class BoletasService implements OnModuleInit {
 
     if (query.anio) qb.andWhere('b.anio = :anio', { anio: Number(query.anio) });
     if (query.mes) qb.andWhere('b.mes = :mes', { mes: Number(query.mes) });
+    if (query.tipo) qb.andWhere(query.tipo === 'GRATIFICACION' ? condicionGratificacion : `NOT (${condicionGratificacion})`);
     if (query.soloPendientes === '1') {
       qb.andWhere('b.emailEnviado = :enviado', { enviado: false });
     }
@@ -851,7 +921,7 @@ export class BoletasService implements OnModuleInit {
     const mes = query.mes || 'MM';
     return {
       contenido: '\uFEFF' + filas.join('\r\n'),
-      nombre: `boletas_${anio}-${mes}.csv`,
+      nombre: `${query.tipo === 'GRATIFICACION' ? 'gratificaciones' : 'boletas'}_${anio}-${mes}.csv`,
     };
   }
 
@@ -876,8 +946,9 @@ export class BoletasService implements OnModuleInit {
   }
 
   async obtenerPdf(id: number): Promise<{ buffer: Uint8Array; nombre: string }> {
-    const boleta = await this.repo.findOne({ where: { id } });
-    if (!boleta) throw new NotFoundException('Boleta no encontrada');
+    const fila = await this.repo.findOne({ where: { id } });
+    if (!fila) throw new NotFoundException('Boleta no encontrada');
+    const boleta = this.aplicarFirmaPrueba(fila);
 
     const firma =
       boleta.estado === 'FIRMADA' && boleta.firmaPng
@@ -888,8 +959,9 @@ export class BoletasService implements OnModuleInit {
   }
 
   async obtenerPdfPorToken(token: string): Promise<{ buffer: Uint8Array; nombre: string }> {
-    const boleta = await this.repo.findOne({ where: { tokenVer: token } });
-    if (!boleta) throw new NotFoundException('Enlace no válido');
+    const fila = await this.repo.findOne({ where: { tokenVer: token } });
+    if (!fila) throw new NotFoundException('Enlace no válido');
+    const boleta = this.aplicarFirmaPrueba(fila);
     if (boleta.estado !== 'FIRMADA' || !boleta.firmaPng) {
       throw new NotFoundException('El documento aún no ha sido firmado');
     }
@@ -900,7 +972,13 @@ export class BoletasService implements OnModuleInit {
 
   leerDetalle(boleta: Boleta) {
     try {
-      return JSON.parse(boleta.detalleJson);
+      const detalle = JSON.parse(boleta.detalleJson);
+      const tipo = tipoDocumento(detalle);
+      return normalizarDiasBoleta({
+        ...detalle,
+        tipoDocumento: tipo,
+        semestreGratificacion: tipo === 'GRATIFICACION' ? semestreGratificacion(boleta.periodo) : undefined,
+      });
     } catch {
       return { ingresos: [], descuentos: [], netoPagar: 0 };
     }

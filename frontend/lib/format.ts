@@ -23,12 +23,16 @@ export function nombreMes(mes: number): string {
     "Junio",
     "Julio",
     "Agosto",
-    "Septiembre",
+    "Setiembre",
     "Octubre",
     "Noviembre",
     "Diciembre",
   ];
   return meses[mes - 1] ?? "";
+}
+
+export function mesEnTexto(texto: string): string {
+  return texto.replace(/septiembre/gi, "Setiembre");
 }
 
 const AREAS_LIMPIAS: Record<string, string> = {
